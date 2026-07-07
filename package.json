@@ -1,0 +1,7 @@
+{
+  "name": "chess",
+  "private": true,
+  "dependencies": {
+    "chess.js": "^1.4.0"
+  }
+}
