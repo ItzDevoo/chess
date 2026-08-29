@@ -8,7 +8,7 @@
 // The vendored chess.js is used here for UX only (legal-move dots, promotion
 // detection); the backend re-validates every move.
 
-import { Chess } from "./vendor/chess.js?v=1.0.1";
+import { Chess } from "./vendor/chess.js?v=1.0.2";
 
 const FILES = "abcdefgh";
 const GLYPH = { k: "♚", q: "♛", r: "♜", b: "♝", n: "♞", p: "♟" };
