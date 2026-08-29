@@ -269,6 +269,10 @@ body {
   flex-direction: column;
   gap: 0.7rem;
 }
+/* Empty slots (no replay bar / no move list yet) must not add gap space. */
+.board-wrap > :empty {
+  display: none;
+}
 .player-strip {
   display: flex;
   align-items: center;
@@ -314,15 +318,15 @@ body {
   }
 }
 
+/* Layered board: static squares + highlight layer + absolutely-positioned
+   piece layer that moves via CSS transforms. Persistent DOM — a move only
+   re-positions the pieces that changed, so nothing flickers. */
 .board {
   position: relative;
   width: 100%;
   max-width: 440px;
   margin: 0 auto;
   aspect-ratio: 1;
-  display: grid;
-  grid-template-columns: repeat(8, 1fr);
-  grid-template-rows: repeat(8, 1fr);
   border-radius: 10px;
   overflow: hidden;
   box-shadow:
@@ -331,72 +335,85 @@ body {
   user-select: none;
   touch-action: manipulation;
 }
-.square {
-  position: relative;
+.board-squares {
+  position: absolute;
+  inset: 0;
   display: grid;
-  place-items: center;
+  grid-template: repeat(8, 1fr) / repeat(8, 1fr);
 }
-.square.light {
+.sq-light {
   background: var(--sq-light);
 }
-.square.dark {
+.sq-dark {
   background: var(--sq-dark);
 }
-.square.last::after {
-  content: "";
+
+/* Highlight layer (last move, selection, check, legal dots). */
+.board-hl {
   position: absolute;
   inset: 0;
+  pointer-events: none;
+}
+.hl {
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 12.5%;
+  height: 12.5%;
+}
+.hl.hidden {
+  display: none;
+}
+.hl-from,
+.hl-to {
   background: var(--sq-last);
-  pointer-events: none;
 }
-.square.sel::after {
-  content: "";
-  position: absolute;
-  inset: 0;
+.hl-selected {
   background: var(--sq-sel);
-  pointer-events: none;
+  box-shadow: inset 0 0 0 3px color-mix(in oklab, var(--cta) 75%, transparent);
 }
-.square.check .piece {
-  border-radius: 50%;
+.hl-check {
   background: radial-gradient(
-    circle,
-    color-mix(in oklab, var(--sq-check) 85%, transparent) 30%,
-    transparent 72%
+    circle at 50% 50%,
+    color-mix(in oklab, var(--sq-check) 90%, transparent) 14%,
+    color-mix(in oklab, var(--sq-check) 45%, transparent) 55%,
+    transparent 75%
   );
 }
-.square .coord {
+.board-hl .dot::after {
+  content: "";
   position: absolute;
-  font-size: 0.55rem;
-  font-weight: 700;
-  opacity: 0.5;
-  pointer-events: none;
+  inset: 35%;
+  border-radius: 50%;
+  background: color-mix(in oklab, var(--cta) 55%, transparent);
 }
-.square .coord.file {
-  right: 3px;
-  bottom: 1px;
-}
-.square .coord.rank {
-  left: 3px;
-  top: 1px;
-}
-.square.light .coord {
-  color: var(--sq-dark);
-}
-.square.dark .coord {
-  color: var(--sq-light);
+.board-hl .dot-capture::after {
+  inset: 5%;
+  background: transparent;
+  border: 4px solid color-mix(in oklab, var(--cta) 55%, transparent);
 }
 
+/* Piece layer. */
+.board-pieces {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
 .piece {
-  font-size: clamp(1.6rem, 8.5vw, 2.7rem);
+  position: absolute;
+  top: 0;
+  left: 0;
+  width: 12.5%;
+  height: 12.5%;
+  display: grid;
+  place-items: center;
+  font-size: clamp(1.4rem, 7.2vw, 2.4rem);
   line-height: 1;
-  position: relative;
-  z-index: 2;
-  cursor: default;
-  transition: transform 0.02s;
+  transition: transform 0.18s cubic-bezier(0.22, 0.7, 0.25, 1);
   will-change: transform;
 }
-.board.can-move .piece.mine {
-  cursor: grab;
+.board-pieces.no-anim .piece {
+  transition: none;
 }
 .piece.w {
   color: var(--piece-w);
@@ -410,37 +427,49 @@ body {
   text-shadow: 0 1px 1px rgba(255, 255, 255, 0.15);
   -webkit-text-stroke: 1px #0d0d10;
 }
-.piece.sliding {
-  z-index: 5;
-  animation: slidePiece 0.24s cubic-bezier(0.22, 0.7, 0.25, 1);
+.piece-captured {
+  opacity: 0;
+  transition: opacity 0.2s ease;
 }
-@keyframes slidePiece {
+.piece-appear {
+  animation: pieceIn 0.22s cubic-bezier(0.2, 0.9, 0.3, 1.2);
+}
+@keyframes pieceIn {
   from {
-    transform: var(--slide-from);
+    opacity: 0;
+    scale: 0.6;
   }
   to {
-    transform: none;
+    opacity: 1;
+    scale: 1;
   }
 }
 
-/* legal-move markers */
-.dot {
+/* Coordinate labels. */
+.board-coords {
   position: absolute;
-  z-index: 3;
-  width: 30%;
-  height: 30%;
-  border-radius: 50%;
-  background: color-mix(in oklab, var(--cta) 55%, transparent);
+  inset: 0;
   pointer-events: none;
+  font-size: 0.55rem;
+  font-weight: 700;
 }
-.square.capture-hint::before {
-  content: "";
+.board-coords .coord {
   position: absolute;
-  inset: 6%;
-  z-index: 1;
-  border-radius: 50%;
-  border: 4px solid color-mix(in oklab, var(--cta) 55%, transparent);
-  pointer-events: none;
+  opacity: 0.55;
+}
+.coord-rank {
+  left: 3px;
+  padding-top: 2px;
+}
+.coord-file {
+  bottom: 1px;
+  padding-left: calc(12.5% - 12px);
+}
+.coord.on-light {
+  color: var(--sq-dark);
+}
+.coord.on-dark {
+  color: var(--sq-light);
 }
 
 /* ---- Game controls / status ---- */
@@ -615,14 +644,15 @@ body {
   margin: 0;
 }
 
-/* toast */
+/* toast — neutral by default, red for errors */
 .toast {
   position: fixed;
   left: 50%;
   bottom: 1rem;
   transform: translateX(-50%) translateY(20px);
-  background: var(--danger);
-  color: #fff;
+  background: var(--raised-2);
+  border: 1px solid var(--border);
+  color: var(--text);
   padding: 0.55rem 0.9rem;
   border-radius: 10px;
   font-size: 0.85rem;
@@ -639,6 +669,11 @@ body {
 .toast.show {
   opacity: 1;
   transform: translateX(-50%) translateY(0);
+}
+.toast.error {
+  background: var(--danger);
+  border-color: transparent;
+  color: #fff;
 }
 
 /* ---- Leaderboard (rail surface) ---- */
@@ -716,4 +751,376 @@ body {
   to {
     transform: rotate(360deg);
   }
+}
+
+/* ---- Presence + rating deltas ---- */
+.presence {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  flex: 0 0 auto;
+  display: inline-block;
+}
+.presence.on {
+  background: #7bd88f;
+  box-shadow: 0 0 0 2px color-mix(in oklab, #7bd88f 25%, transparent);
+}
+.presence.off {
+  background: var(--border);
+}
+
+.lb-name-row {
+  display: flex;
+  align-items: center;
+  gap: 0.35rem;
+  min-width: 0;
+}
+.lb-row {
+  cursor: pointer;
+}
+.lb-row:hover {
+  background: color-mix(in oklab, var(--text) 5%, transparent);
+}
+
+.delta {
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  font-size: 0.8rem;
+}
+.delta.up {
+  color: #7bd88f;
+}
+.delta.down {
+  color: var(--danger);
+}
+
+.verdict {
+  font-weight: 700;
+}
+.verdict.win {
+  color: #7bd88f;
+}
+.verdict.loss {
+  color: var(--danger);
+}
+.verdict.draw {
+  color: var(--muted);
+}
+
+.banner-ratings {
+  display: flex;
+  gap: 0.7rem;
+  justify-content: center;
+  margin-top: 0.4rem;
+  align-items: center;
+}
+
+.empty.error {
+  border-color: color-mix(in oklab, var(--danger) 40%, var(--border));
+}
+
+/* ---- Replay bar ---- */
+.replay-bar {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.35rem;
+}
+.replay-pos {
+  min-width: 4.2rem;
+  text-align: center;
+  font-size: 0.82rem;
+  font-weight: 650;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}
+.replay-pos.live {
+  color: var(--cta);
+}
+.replay-pos.clickable {
+  cursor: pointer;
+  text-decoration: underline dotted;
+}
+
+.moves td.san.clickable {
+  cursor: pointer;
+  border-radius: 6px;
+}
+.moves td.san.clickable:hover {
+  background: color-mix(in oklab, var(--text) 7%, transparent);
+}
+.moves td.san.current {
+  background: color-mix(in oklab, var(--cta) 18%, transparent);
+  color: var(--cta);
+}
+
+/* ---- Form fields (tournament create) ---- */
+.input {
+  appearance: none;
+  border: 1px solid var(--border);
+  background: var(--raised);
+  color: var(--text);
+  font: inherit;
+  padding: 0.5rem 0.65rem;
+  border-radius: 10px;
+  width: 100%;
+  min-width: 0;
+}
+.input:focus {
+  outline: none;
+  border-color: var(--cta);
+}
+select.input {
+  cursor: pointer;
+}
+.field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.3rem;
+  min-width: 0;
+}
+.f-label {
+  font-size: 0.72rem;
+  text-transform: uppercase;
+  letter-spacing: 0.09em;
+  color: var(--muted);
+  font-weight: 650;
+}
+
+/* ---- Tournaments ---- */
+.t-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.6rem;
+  margin-bottom: 0.4rem;
+}
+.t-head .section-title {
+  margin: 0;
+}
+.t-title-row {
+  display: flex;
+  align-items: center;
+  gap: 0.6rem;
+  margin: 0.4rem 0 0.2rem;
+}
+.t-name {
+  margin: 0;
+  font-size: 1.15rem;
+  font-weight: 700;
+}
+.t-meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.35rem 0.9rem;
+  color: var(--muted);
+  font-size: 0.8rem;
+  margin: 0.35rem 0 0.9rem;
+}
+.badge.t-registration {
+  color: #f6d365;
+  border-color: color-mix(in oklab, #f6d365 45%, var(--border));
+}
+.badge.t-in_progress {
+  color: var(--cta);
+  border-color: color-mix(in oklab, var(--cta) 45%, var(--border));
+}
+.badge.t-finished {
+  color: #7bd88f;
+  border-color: color-mix(in oklab, #7bd88f 45%, var(--border));
+}
+
+.t-create {
+  border: 1px solid var(--border);
+  background: var(--page);
+  border-radius: var(--radius);
+  padding: 0.9rem;
+  margin-bottom: 1rem;
+  animation: viewIn 0.25s ease;
+}
+.t-create h2 {
+  margin: 0 0 0.4rem;
+  font-size: 1rem;
+}
+.hint {
+  color: var(--muted);
+  font-size: 0.82rem;
+  margin: 0 0 0.8rem;
+}
+.t-form-grid {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 0.7rem;
+  margin-bottom: 0.9rem;
+}
+.t-form-grid .field.wide {
+  grid-column: 1 / -1;
+}
+
+.t-hero {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.8rem;
+  border: 1px solid var(--border);
+  background: var(--raised);
+  border-radius: var(--radius);
+  padding: 0.8rem 0.9rem;
+  margin-bottom: 1rem;
+  flex-wrap: wrap;
+}
+.t-hero-title {
+  font-weight: 700;
+  font-size: 1rem;
+}
+.t-hero .hint {
+  margin: 0.15rem 0 0;
+}
+.t-hero.champion {
+  justify-content: flex-start;
+  border-color: color-mix(in oklab, #f6d365 40%, var(--border));
+  background: color-mix(in oklab, #f6d365 8%, var(--page));
+}
+.t-hero .crown {
+  font-size: 1.6rem;
+  line-height: 1;
+}
+
+.entrants {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 0.5rem;
+}
+.entrant {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  border: 1px solid var(--border);
+  background: var(--page);
+  border-radius: 10px;
+  padding: 0.45rem 0.55rem;
+  min-width: 0;
+}
+.entrant-name {
+  flex: 1;
+  min-width: 0;
+  font-weight: 600;
+  font-size: 0.86rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* bracket */
+.bracket-scroll {
+  overflow-x: auto;
+  padding-bottom: 0.6rem;
+  margin: 0 -0.9rem;
+  padding-left: 0.9rem;
+  padding-right: 0.9rem;
+}
+.bracket {
+  display: flex;
+  gap: 0.9rem;
+  align-items: stretch;
+  min-width: max-content;
+}
+.round {
+  display: flex;
+  flex-direction: column;
+  min-width: 190px;
+}
+.round-title {
+  font-size: 0.72rem;
+  text-transform: uppercase;
+  letter-spacing: 0.09em;
+  color: var(--muted);
+  font-weight: 650;
+  margin-bottom: 0.5rem;
+}
+.round-matches {
+  display: flex;
+  flex-direction: column;
+  justify-content: space-around;
+  gap: 0.6rem;
+  flex: 1;
+}
+.match {
+  border: 1px solid var(--border);
+  background: var(--page);
+  border-radius: 10px;
+  padding: 0.45rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.25rem;
+}
+.match.live {
+  border-color: color-mix(in oklab, var(--cta) 55%, var(--border));
+}
+.match.clickable {
+  cursor: pointer;
+  transition: transform 0.12s ease, border-color 0.15s ease;
+}
+.match.clickable:hover {
+  transform: translateY(-1px);
+  border-color: var(--cta);
+}
+.m-player {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  padding: 0.2rem 0.25rem;
+  border-radius: 7px;
+  min-width: 0;
+}
+.m-player.winner {
+  background: color-mix(in oklab, #7bd88f 12%, transparent);
+}
+.m-player.empty {
+  color: var(--muted);
+  font-size: 0.82rem;
+  padding-left: 0.45rem;
+}
+.m-name {
+  flex: 1;
+  min-width: 0;
+  font-weight: 600;
+  font-size: 0.85rem;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.m-win {
+  color: #7bd88f;
+  font-weight: 700;
+}
+.m-forfeit {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  font-size: 0.8rem;
+  cursor: pointer;
+  padding: 0 0.2rem;
+  border-radius: 6px;
+  opacity: 0;
+  transition: opacity 0.15s ease, color 0.15s ease;
+}
+.m-player:hover .m-forfeit {
+  opacity: 1;
+}
+.m-forfeit:hover {
+  color: var(--danger);
+}
+.m-action {
+  text-align: center;
+  font-size: 0.78rem;
+  font-weight: 650;
+  color: var(--cta);
+  padding-top: 0.15rem;
+}
+.m-replay {
+  text-align: center;
+  font-size: 0.72rem;
+  color: var(--muted);
 }

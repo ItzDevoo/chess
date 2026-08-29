@@ -1,9 +1,9 @@
 {
   "name": "chess",
-  "version": "0.2.0",
+  "version": "1.0.1",
   "api_version": "^1.0",
   "author": "ItzDevoo.Dev",
-  "description": "A server-wide chess client: play live 2-player games, resume in-progress games any time, and climb a shared ELO leaderboard.",
+  "description": "Live chess for your server: play 2-player games that survive restarts, review finished games move by move, climb the shared ELO leaderboard, and compete in player-created tournaments.",
   "license": "MIT",
   "type": "standalone",
   "icon": "Crown",
@@ -16,17 +16,17 @@
   "permissions": [
     "data.sql:self",
     "events.publish:chess.*",
-    "events.subscribe:chess.*"
+    "events.subscribe:chess.*",
+    "notifications.push"
   ],
   "public_schema": {
     "stats": {
       "columns": ["user_id", "rating", "wins", "losses", "draws", "games", "updated_at"],
-      "description": "Per-player chess record and ELO rating, highest rating first."
+      "description": "Per-player chess record and ELO rating (K=32, start 1200), highest rating first."
     }
   },
   "sidebar": {
     "contributes": true,
-    "section": "Chess",
-    "refresh_on": ["chess.lobby"]
+    "section": "Chess"
   }
 }

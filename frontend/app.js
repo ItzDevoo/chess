@@ -1,19 +1,22 @@
 // Chess plugin frontend.
 //
 // One HTML file plays two roles, chosen by the surface it is mounted in:
-//   • the main panel  → lobby ⇄ board single-page app
+//   • the main panel  → lobby ⇄ board ⇄ tournaments single-page app
 //   • the "leaderboard" rail surface → server-wide ELO table
 //
 // chess.js runs here purely for UX (legal-move dots, promotion detection,
-// slide animations, captured-piece tallies). The backend is authoritative —
-// it re-validates every move — so nothing here can cheat the game state.
-import { Chess } from "./vendor/chess.js";
+// optimistic moves, animations, captured-piece tallies, replay). The backend
+// is authoritative — it re-validates every move — so nothing here can cheat
+// the game state.
+import { Chess } from "./vendor/chess.js?v=1.0.1";
+import { createBoard } from "./board.js?v=1.0.1";
 
 const U = window.UncodedPlugin;
 const app = document.getElementById("app");
 
 const GLYPH = { k: "♚", q: "♛", r: "♜", b: "♝", n: "♞", p: "♟" };
 const START_COUNT = { p: 8, n: 2, b: 2, r: 2, q: 1 };
+const START_FEN = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
 
 let sdk;
 
@@ -43,6 +46,18 @@ function safeUrl(u) {
   }
 }
 
+function showUserCard(person) {
+  try {
+    sdk.platform?.userCard?.show({
+      userId: person.id,
+      displayName: person.name,
+      avatarUrl: person.avatarUrl,
+    });
+  } catch {
+    /* userCard not available in this shell */
+  }
+}
+
 function avatarEl(person, size = 30) {
   const span = el("span", "avatar");
   span.style.width = span.style.height = size + "px";
@@ -58,27 +73,20 @@ function avatarEl(person, size = 30) {
   if (person?.id) {
     span.addEventListener("click", (e) => {
       e.stopPropagation();
-      try {
-        sdk.platform?.userCard?.show({
-          userId: person.id,
-          displayName: person.name,
-          avatarUrl: person.avatarUrl,
-        });
-      } catch {
-        /* userCard not available in this shell */
-      }
+      showUserCard(person);
     });
   }
   return span;
 }
 
 let toastTimer;
-function toast(msg) {
+function toast(msg, kind = "error") {
   let t = document.querySelector(".toast");
   if (!t) {
     t = el("div", "toast");
     document.body.appendChild(t);
   }
+  t.className = "toast " + kind;
   t.textContent = msg;
   requestAnimationFrame(() => t.classList.add("show"));
   clearTimeout(toastTimer);
@@ -87,6 +95,16 @@ function toast(msg) {
 
 function errText(e) {
   return (e && (e.message || e.reason)) || "Something went wrong.";
+}
+
+function errorState(message, retryLabel, onRetry) {
+  const box = el("div", "empty error");
+  box.appendChild(el("div", null, message));
+  const btn = el("button", "btn ghost sm", retryLabel);
+  btn.style.marginTop = "0.6rem";
+  btn.onclick = onRetry;
+  box.appendChild(btn);
+  return box;
 }
 
 // A styled confirm dialog rendered inside the iframe (full animation control).
@@ -120,26 +138,40 @@ function confirmDialog({ title, message, confirmLabel = "Confirm", danger }) {
 // ---------------------------------------------------------------------------
 
 const state = {
-  view: "lobby", // 'lobby' | 'board'
+  // Start outside every rendered view so the initial handleNav(null) call
+  // cannot be mistaken for a redundant lobby re-selection. Otherwise boot
+  // leaves index.html's loading spinner in place forever.
+  view: "boot", // 'boot' | 'lobby' | 'board' | 'tournaments'
+  lobby: null,
   gameId: null,
   game: null,
   moves: [],
   selected: null,
-  chess: null, // mirror position for UX only
-  prevPly: 0,
+  chess: null, // mirror of the live server position, UX only
+  pending: false, // an optimistic move is awaiting server confirmation
+  replayPly: null, // null = live; 0..N = viewing that ply
+  prevPosition: null, // last rendered position map, for move animations
+  tSelectedId: null, // tournaments: open detail
+  tCreating: false,
 };
 let lobbySub = null;
 let gameSub = null;
+let tourneySub = null;
+let lobbyGen = 0;
+let gameGen = 0;
+let tourneyGen = 0;
+let boardApi = null; // persistent board renderer for the current game
+let boardUi = null; // persistent scaffold containers for the board view
 
 function clearSubs() {
-  if (lobbySub) {
-    lobbySub();
-    lobbySub = null;
+  for (const unsub of [lobbySub, gameSub, tourneySub]) {
+    try {
+      unsub?.();
+    } catch {
+      /* ignore */
+    }
   }
-  if (gameSub) {
-    gameSub();
-    gameSub = null;
-  }
+  lobbySub = gameSub = tourneySub = null;
 }
 
 // ---------------------------------------------------------------------------
@@ -163,41 +195,76 @@ async function boot() {
     return;
   }
 
-  // Re-selecting the sidebar item returns to the lobby.
-  sdk.onNavigate?.(() => showLobby());
-  showLobby();
-}
+  // Sidebar re-selection and notification deep links both land here.
+  sdk.onNavigate?.((nav) => handleNav(nav));
+  handleNav(null);
 
-// ===========================================================================
-// LOBBY
-// ===========================================================================
-
-async function showLobby() {
-  state.view = "lobby";
-  state.gameId = null;
-  clearSubs();
-  renderShell();
-  await loadLobby();
-  lobbySub = sdk.subscribe("chess.lobby", () => {
+  // Events are the primary refresh path, but a dropped frame must not freeze
+  // the app forever: refetch whatever is on screen when the user comes back.
+  const refetch = () => {
     if (state.view === "lobby") loadLobby();
+    else if (state.view === "board" && state.gameId) loadGame(false);
+    else if (state.view === "tournaments") renderTournaments();
+  };
+  // Recover from a dropped event when the tab returns to the foreground.
+  // NOTE: do NOT also listen on window "focus" — inside the sandboxed iframe
+  // that fires on every click that focuses the frame, so it would refetch and
+  // fully re-render (a visible flash) on each click. visibilitychange is the
+  // correct, click-agnostic signal for "the tab came back".
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) refetch();
+  });
+
+  // Replay stepping with ← / → while on the board.
+  document.addEventListener("keydown", (e) => {
+    if (state.view !== "board" || !state.moves.length) return;
+    if (e.key === "ArrowLeft") {
+      stepReplay(-1);
+      e.preventDefault();
+    } else if (e.key === "ArrowRight") {
+      stepReplay(1);
+      e.preventDefault();
+    }
   });
 }
 
-async function loadLobby() {
-  try {
-    state.lobby = await sdk.request("getLobby", {});
-  } catch (e) {
-    toast(errText(e));
+function handleNav(nav) {
+  const n = nav ?? {};
+  const context = n.context ?? n.deepLink?.context ?? {};
+  const gameId = context.gameId ?? n.gameId ?? null;
+  // The host re-fires onNavigate when the panel is re-focused/clicked, not just
+  // on genuine navigation. Re-running openGame/showTournaments/showLobby tears
+  // the whole shell down and rebuilds it (spinner + flash) on every click, so
+  // no-op when the requested target is already the one on screen.
+  if (gameId) {
+    if (state.view === "board" && state.gameId === String(gameId)) return;
+    openGame(String(gameId));
     return;
   }
-  if (state.view === "lobby") renderLobby();
+  const tournamentId = context.tournamentId ?? null;
+  if (tournamentId) {
+    if (state.view === "tournaments" && state.tSelectedId === String(tournamentId)) return;
+    showTournaments(String(tournamentId));
+    return;
+  }
+  if (state.view === "lobby") return;
+  showLobby();
 }
+
+// ---------------------------------------------------------------------------
+// Shell (topbar + scroll region)
+// ---------------------------------------------------------------------------
 
 function renderShell() {
   app.innerHTML = "";
 
   const bar = el("div", "topbar");
   if (state.view === "board") {
+    const back = el("button", "btn ghost sm", "‹ Lobby");
+    back.id = "backbtn";
+    back.onclick = () => showLobby();
+    bar.appendChild(back);
+  } else if (state.view === "tournaments") {
     const back = el("button", "btn ghost sm", "‹ Lobby");
     back.onclick = () => showLobby();
     bar.appendChild(back);
@@ -207,6 +274,11 @@ function renderShell() {
   bar.appendChild(title);
   bar.appendChild(el("div", "spacer"));
 
+  if (state.view === "lobby") {
+    const tn = el("button", "btn ghost sm", "⚔ Tournaments");
+    tn.onclick = () => showTournaments();
+    bar.appendChild(tn);
+  }
   const lb = el("button", "btn ghost sm", "🏆 Leaderboard");
   lb.onclick = openLeaderboard;
   bar.appendChild(lb);
@@ -222,23 +294,69 @@ function renderShell() {
   app.append(bar, scroll);
 }
 
+function scrollEl() {
+  return document.getElementById("scroll");
+}
+
+function spinnerView() {
+  const w = el("div", "view");
+  w.appendChild(el("div", "spin"));
+  return w;
+}
+
+// ===========================================================================
+// LOBBY
+// ===========================================================================
+
+function showLobby() {
+  state.view = "lobby";
+  state.gameId = null;
+  clearSubs();
+  renderShell();
+  scrollEl().appendChild(spinnerView());
+  // Subscribe before the fetch so an event landing mid-fetch isn't lost.
+  lobbySub = sdk.subscribe("chess.lobby", () => {
+    if (state.view === "lobby") loadLobby();
+  });
+  loadLobby();
+}
+
+async function loadLobby() {
+  const gen = ++lobbyGen;
+  try {
+    const lobby = await sdk.request("getLobby", {});
+    if (gen !== lobbyGen) return; // a newer load superseded this one
+    state.lobby = lobby;
+  } catch (e) {
+    if (gen !== lobbyGen) return;
+    if (state.view === "lobby" && !state.lobby) {
+      const scroll = scrollEl();
+      if (scroll) {
+        scroll.innerHTML = "";
+        scroll.appendChild(errorState(errText(e), "Retry", () => showLobby()));
+      }
+    } else {
+      toast(errText(e));
+    }
+    return;
+  }
+  if (state.view === "lobby") renderLobby();
+}
+
 function renderLobby() {
-  const scroll = document.getElementById("scroll");
+  const scroll = scrollEl();
   if (!scroll) return;
   scroll.innerHTML = "";
   const view = el("div", "view");
 
-  const lobby = state.lobby || { myGames: [], openGames: [] };
+  const lobby = state.lobby || { myGames: [], openGames: [], recentGames: [] };
 
   // Your games (resume where you left off).
   view.appendChild(el("div", "section-title", "Your games"));
   if (lobby.myGames.length === 0) {
-    const empty = el(
-      "div",
-      "empty",
-      "No games in progress. Start one to challenge the server.",
+    view.appendChild(
+      el("div", "empty", "No games in progress. Start one to challenge the server."),
     );
-    view.appendChild(empty);
   } else {
     const cards = el("div", "cards");
     lobby.myGames.forEach((g) => cards.appendChild(lobbyCard(g, "mine")));
@@ -255,6 +373,14 @@ function renderLobby() {
     view.appendChild(cards);
   }
 
+  // Recent results — click through to review the game move by move.
+  if ((lobby.recentGames || []).length > 0) {
+    view.appendChild(el("div", "section-title", "Recent games"));
+    const cards = el("div", "cards");
+    lobby.recentGames.forEach((g) => cards.appendChild(recentCard(g)));
+    view.appendChild(cards);
+  }
+
   scroll.appendChild(view);
 }
 
@@ -263,7 +389,7 @@ function lobbyCard(g, kind) {
 
   const white = g.white || null;
   const black = g.black || null;
-  card.appendChild(avatarEl(white || black));
+  card.appendChild(avatarEl(kind === "open" ? white || black : opponentOf(g) || white || black));
 
   const players = el("div", "players");
   const vs = el("div", "vs");
@@ -279,10 +405,15 @@ function lobbyCard(g, kind) {
   players.appendChild(vs);
 
   const meta = el("div", "meta");
+  if (g.tournamentId) meta.appendChild(el("span", "badge", "⚔ TOURNAMENT"));
   if (g.status === "open") {
     meta.appendChild(el("span", "badge open", "OPEN"));
-    // The joiner takes whichever seat is still empty.
-    meta.appendChild(el("span", null, "You'll play " + (g.white ? "Black" : "White")));
+    if (kind === "open") {
+      // The joiner takes whichever seat is still empty.
+      meta.appendChild(el("span", null, "You'll play " + (g.white ? "Black" : "White")));
+    } else {
+      meta.appendChild(el("span", null, "Waiting for an opponent"));
+    }
   } else if (g.status === "active") {
     if (g.myTurn) meta.appendChild(el("span", "badge turn", "YOUR TURN"));
     else meta.appendChild(el("span", "badge", "THEIR TURN"));
@@ -295,29 +426,72 @@ function lobbyCard(g, kind) {
     const join = el("button", "btn primary sm", "Join");
     join.onclick = async (e) => {
       e.stopPropagation();
+      join.disabled = true;
       try {
         const game = await sdk.request("joinGame", { gameId: g.id });
         openGame(game.id);
       } catch (err) {
+        join.disabled = false;
         toast(errText(err));
       }
     };
-    // creator sees a cancel button instead
-    if (g.isPlayer) {
-      const cancel = el("button", "btn ghost sm", "Cancel");
-      cancel.onclick = async (e) => {
-        e.stopPropagation();
-        try {
-          await sdk.request("abortGame", { gameId: g.id });
-        } catch (err) {
-          toast(errText(err));
-        }
-      };
-      card.appendChild(cancel);
-    } else {
-      card.appendChild(join);
-    }
+    card.appendChild(join);
+  } else if (g.status === "open") {
+    // Your own open challenge — cancel it right from the lobby.
+    const cancel = el("button", "btn ghost sm", "Cancel");
+    cancel.onclick = async (e) => {
+      e.stopPropagation();
+      try {
+        await sdk.request("abortGame", { gameId: g.id });
+        loadLobby();
+      } catch (err) {
+        toast(errText(err));
+      }
+    };
+    card.appendChild(cancel);
   }
+
+  card.addEventListener("click", () => openGame(g.id));
+  return card;
+}
+
+function opponentOf(g) {
+  if (g.myColor === "w") return g.black;
+  if (g.myColor === "b") return g.white;
+  return null;
+}
+
+function recentCard(g) {
+  const card = el("div", "card recent");
+  const opp = opponentOf(g);
+  card.appendChild(avatarEl(opp || g.white || g.black));
+
+  const players = el("div", "players");
+  const vs = el("div", "vs");
+  let verdict = "Draw";
+  let cls = "draw";
+  if (g.result !== "draw" && g.myColor) {
+    const won = g.result === (g.myColor === "w" ? "white" : "black");
+    verdict = won ? "Won" : "Lost";
+    cls = won ? "win" : "loss";
+  }
+  vs.append(el("span", "verdict " + cls, verdict));
+  vs.append(el("span", "dot", "vs"));
+  vs.append(el("span", null, opp?.name || "Player"));
+  players.appendChild(vs);
+
+  const meta = el("div", "meta");
+  meta.appendChild(el("span", null, "by " + (g.resultReason || "—")));
+  if (g.myRatingDelta != null) {
+    const d = g.myRatingDelta;
+    meta.appendChild(
+      el("span", "delta " + (d >= 0 ? "up" : "down"), (d >= 0 ? "+" : "") + d),
+    );
+  } else {
+    meta.appendChild(el("span", "badge", "UNRATED"));
+  }
+  players.appendChild(meta);
+  card.appendChild(players);
 
   card.addEventListener("click", () => openGame(g.id));
   return card;
@@ -384,47 +558,51 @@ function openNewGameModal() {
 // BOARD
 // ===========================================================================
 
-async function openGame(id) {
+function openGame(id) {
   state.view = "board";
   state.gameId = id;
-  state.selected = null;
-  state.prevPly = 0;
+  state.game = null;
+  state.moves = [];
+  state.pending = false;
+  state.replayPly = null;
+  boardApi = null;
+  boardUi = null;
   clearSubs();
   renderShell();
-  document.getElementById("scroll").appendChild(
-    (() => {
-      const w = el("div", "view");
-      w.appendChild(el("div", "spin"));
-      return w;
-    })(),
-  );
-  await loadGame(true);
-  gameSub = sdk.subscribe(`chess.game.${id}`, () => loadGame(false));
+  scrollEl().appendChild(spinnerView());
+  // Subscribe before the fetch so an event landing mid-fetch isn't lost.
+  gameSub = sdk.subscribe(`chess.game.${id}`, () => {
+    if (state.view === "board" && state.gameId === id) loadGame(false);
+  });
+  loadGame(true);
 }
 
 async function loadGame(initial) {
+  const gen = ++gameGen;
+  const id = state.gameId;
   try {
-    const res = await sdk.request("getGame", { gameId: state.gameId });
+    const res = await sdk.request("getGame", { gameId: id });
+    if (gen !== gameGen || state.gameId !== id) return;
     state.game = res.game;
     state.moves = res.moves || [];
     state.chess = new Chess(res.game.fen);
+    if (state.replayPly != null && state.replayPly >= state.moves.length) {
+      state.replayPly = null; // caught up with live
+    }
   } catch (e) {
-    toast(errText(e));
-    if (initial) showLobby();
+    if (gen !== gameGen || state.gameId !== id) return;
+    if (initial && state.view === "board") {
+      const scroll = scrollEl();
+      if (scroll) {
+        scroll.innerHTML = "";
+        scroll.appendChild(errorState(errText(e), "Retry", () => openGame(id)));
+      }
+    } else {
+      toast(errText(e));
+    }
     return;
   }
   if (state.view === "board") renderBoard();
-}
-
-function orientedSquares(myColor) {
-  // Files a–h, ranks 8→1 for white view; reversed for black.
-  const files = ["a", "b", "c", "d", "e", "f", "g", "h"];
-  const ranks = ["8", "7", "6", "5", "4", "3", "2", "1"];
-  const fs = myColor === "b" ? [...files].reverse() : files;
-  const rs = myColor === "b" ? [...ranks].reverse() : ranks;
-  const out = [];
-  for (const r of rs) for (const f of fs) out.push(f + r);
-  return out;
 }
 
 function capturedTally(chess) {
@@ -435,6 +613,7 @@ function capturedTally(chess) {
       cur[cell.color][cell.type] = (cur[cell.color][cell.type] || 0) + 1;
     }
   }
+  // Naive missing-piece diff; a promotion shows as a phantom captured pawn.
   const missing = (color) => {
     let out = "";
     for (const t of ["q", "r", "b", "n", "p"]) {
@@ -447,93 +626,134 @@ function capturedTally(chess) {
   return { byWhite: missing("b"), byBlack: missing("w") };
 }
 
-function renderBoard() {
-  const scroll = document.getElementById("scroll");
-  if (!scroll) return;
-  const g = state.game;
-  const chess = state.chess;
-  const myColor = g.myColor; // 'w' | 'b' | null
-  const viewColor = myColor || "w";
-  const canMove = g.status === "active" && g.myTurn;
+/** The ply currently shown on the board (moves.length = live). */
+function shownPly() {
+  return state.replayPly == null ? state.moves.length : state.replayPly;
+}
 
+/** Position + highlights for the shown ply. */
+function shownPosition() {
+  const ply = shownPly();
+  const live = state.replayPly == null;
+  if (live) {
+    return {
+      chess: state.chess,
+      lastFrom: state.game.lastFrom,
+      lastTo: state.game.lastTo,
+      live: true,
+    };
+  }
+  const fen = ply === 0 ? START_FEN : state.moves[ply - 1].fenAfter;
+  const chess = new Chess(fen);
+  const uci = ply === 0 ? null : state.moves[ply - 1].uci;
+  return {
+    chess,
+    lastFrom: uci ? uci.slice(0, 2) : null,
+    lastTo: uci ? uci.slice(2, 4) : null,
+    live: false,
+  };
+}
+
+function setReplay(ply) {
+  const max = state.moves.length;
+  const clamped = Math.max(0, Math.min(max, ply));
+  state.replayPly = clamped === max ? null : clamped;
+  renderBoard();
+}
+
+function stepReplay(delta) {
+  setReplay(shownPly() + delta);
+}
+
+// Build the persistent board scaffold once per game: the layered board plus
+// slots for the strips, replay bar, status/controls, and move list. Each slot
+// is updated in place on later renders, so a move never tears the board down.
+function mountBoardView(scroll, viewColor) {
   scroll.innerHTML = "";
   const view = el("div", "view board-wrap");
+  const topSlot = el("div", "strip-slot");
+  const boardMount = el("div");
+  const bottomSlot = el("div", "strip-slot");
+  const replaySlot = el("div", "replay-slot");
+  const infoSlot = el("div", "info-slot");
+  const movesSlot = el("div", "moves-slot");
+  view.append(topSlot, boardMount, bottomSlot, replaySlot, infoSlot, movesSlot);
+  scroll.appendChild(view);
 
-  const tally = capturedTally(chess);
-
-  // Opponent strip (top)
-  const topIsWhite = viewColor === "b";
-  view.appendChild(playerStrip(g, topIsWhite ? "w" : "b", tally));
-
-  // Board
-  const board = el("div", "board" + (canMove ? " can-move" : ""));
-  const squares = orientedSquares(viewColor);
-
-  // legal targets for the current selection
-  let targets = new Map();
-  if (state.selected && canMove) {
-    for (const m of chess.moves({ square: state.selected, verbose: true })) {
-      targets.set(m.to, m.flags.includes("c") || m.flags.includes("e"));
-    }
-  }
-
-  // king in check square
-  let checkSq = null;
-  if (g.inCheck) {
-    for (const row of chess.board()) {
-      for (const cell of row) {
-        if (cell && cell.type === "k" && cell.color === g.turn) checkSq = cell.square;
-      }
-    }
-  }
-
-  const fileIdx = { a: 0, b: 1, c: 2, d: 3, e: 4, f: 5, g: 6, h: 7 };
-  squares.forEach((sq, i) => {
-    const file = sq[0];
-    const rank = sq[1];
-    // a1 is dark: (file index + rank) even → light square.
-    const isLight = (fileIdx[file] + Number(rank)) % 2 === 0;
-    const cell = el("div", "square " + (isLight ? "light" : "dark"));
-    cell.dataset.sq = sq;
-
-    if (sq === g.lastFrom || sq === g.lastTo) cell.classList.add("last");
-    if (sq === state.selected) cell.classList.add("sel");
-    if (sq === checkSq) cell.classList.add("check");
-
-    const piece = chess.get(sq);
-    if (piece) {
-      const p = el("span", "piece " + piece.color, GLYPH[piece.type]);
-      if (piece.color === myColor) p.classList.add("mine");
-      cell.appendChild(p);
-    }
-
-    if (targets.has(sq)) {
-      if (targets.get(sq)) cell.classList.add("capture-hint");
-      else cell.appendChild(el("span", "dot"));
-    }
-
-    // edge coordinate labels
-    const lastRow = Math.floor(i / 8) === 7;
-    const firstCol = i % 8 === 0;
-    if (lastRow) cell.appendChild(el("span", "coord file", file));
-    if (firstCol) cell.appendChild(el("span", "coord rank", rank));
-
-    board.appendChild(cell);
+  boardApi = createBoard(boardMount, {
+    orientation: viewColor,
+    myColor: () => state.game?.myColor ?? null,
+    canMove: () => {
+      const g = state.game;
+      return (
+        state.replayPly == null &&
+        !!g &&
+        g.status === "active" &&
+        g.myTurn &&
+        !state.pending
+      );
+    },
+    onMove: (from, to, promotion) => sendMove(from, to, promotion),
+    requestPromotion: (color) => new Promise((resolve) => pickPromotion(color, resolve)),
   });
+  boardUi = { view, topSlot, bottomSlot, replaySlot, infoSlot, movesSlot, first: true };
+}
 
-  board.addEventListener("click", onBoardClick);
-  view.appendChild(board);
+function renderBoard() {
+  const scroll = scrollEl();
+  if (!scroll) return;
+  const g = state.game;
+  if (!g) return;
 
-  // Player strip (bottom = me / white for spectators)
-  view.appendChild(playerStrip(g, topIsWhite ? "b" : "w", tally));
+  const pos = shownPosition();
+  const myColor = g.myColor; // 'w' | 'b' | null
+  const viewColor = myColor || "w";
 
-  // Status line
+  // Update the topbar back button once we know this is a tournament game.
+  const backbtn = document.getElementById("backbtn");
+  if (backbtn && g.tournamentId) {
+    backbtn.textContent = "‹ Tournament";
+    backbtn.onclick = () => showTournaments(g.tournamentId);
+  }
+
+  if (!boardUi || !scroll.contains(boardUi.view)) mountBoardView(scroll, viewColor);
+  if (boardApi.getOrientation() !== viewColor) boardApi.setOrientation(viewColor);
+
+  // The first paint of a game just places pieces; every later one animates.
+  boardApi.setPosition(pos.chess.fen(), {
+    lastFrom: pos.lastFrom,
+    lastTo: pos.lastTo,
+    inCheck: pos.chess.inCheck(),
+    animate: !boardUi.first,
+  });
+  boardUi.first = false;
+
+  const tally = capturedTally(pos.chess);
+  const topIsWhite = viewColor === "b";
+  boardUi.topSlot.replaceChildren(playerStrip(g, topIsWhite ? "w" : "b", tally, pos.live));
+  boardUi.bottomSlot.replaceChildren(playerStrip(g, topIsWhite ? "b" : "w", tally, pos.live));
+  boardUi.replaySlot.replaceChildren(...(state.moves.length ? [replayBar()] : []));
+  boardUi.infoSlot.replaceChildren(...buildInfo(g, myColor, pos));
+  boardUi.movesSlot.replaceChildren(...(state.moves.length ? [moveList(state.moves)] : []));
+}
+
+// Status line, result/draw banners, and draw/resign controls for the current
+// position — rebuilt in place each render (small, text-only: no flicker).
+function buildInfo(g, myColor, pos) {
+  const out = [];
   const status = el("div", "game-status");
-  if (g.status === "finished") {
-    view.appendChild(resultBanner(g));
+  status.setAttribute("aria-live", "polite");
+  if (!pos.live) {
+    status.textContent = `Viewing move ${Math.ceil(shownPly() / 2)} · ply ${shownPly()} of ${state.moves.length}`;
+    out.push(status);
+  } else if (g.status === "finished") {
+    out.push(resultBanner(g));
+  } else if (g.status === "aborted") {
+    status.textContent = "Challenge cancelled.";
+    out.push(status);
   } else if (g.status === "open") {
     status.textContent = "Waiting for an opponent to join…";
-    view.appendChild(status);
+    out.push(status);
     if (g.isPlayer) {
       const controls = el("div", "controls");
       const cancel = el("button", "btn ghost sm", "Cancel challenge");
@@ -546,7 +766,7 @@ function renderBoard() {
         }
       };
       controls.appendChild(cancel);
-      view.appendChild(controls);
+      out.push(controls);
     }
   } else {
     if (g.inCheck) {
@@ -559,33 +779,31 @@ function renderBoard() {
           ? "Waiting for opponent…"
           : (g.turn === "w" ? "White" : "Black") + " to move";
     }
-    view.appendChild(status);
+    out.push(status);
 
     // Draw offer banner
     if (g.drawOfferBy && g.isPlayer) {
       const offer = el("div", "offer");
-      if (g.drawOfferBy === (myColor === "w" ? g.white?.id : g.black?.id)) {
+      const myId = myColor === "w" ? g.white?.id : g.black?.id;
+      if (g.drawOfferBy === myId) {
         offer.appendChild(el("span", null, "Draw offer sent"));
+        const withdraw = el("button", "btn ghost sm", "Withdraw");
+        withdraw.onclick = () => act("declineDraw");
+        offer.appendChild(withdraw);
       } else {
         offer.appendChild(el("span", null, "Opponent offers a draw"));
         const accept = el("button", "btn primary sm", "Accept");
-        accept.onclick = () => act("offerDraw");
+        accept.onclick = () => act("acceptDraw");
         const decline = el("button", "btn ghost sm", "Decline");
-        decline.onclick = async () => {
-          try {
-            await sdk.request("declineDraw", { gameId: g.id });
-          } catch (e) {
-            toast(errText(e));
-          }
-        };
+        decline.onclick = () => act("declineDraw");
         offer.append(accept, decline);
       }
-      view.appendChild(offer);
+      out.push(offer);
     }
   }
 
-  // Controls
-  if (g.status === "active" && g.isPlayer) {
+  // Draw / resign controls for the player in a live, active game.
+  if (pos.live && g.status === "active" && g.isPlayer) {
     const controls = el("div", "controls");
     const draw = el("button", "btn ghost sm", "½ Offer draw");
     draw.disabled = !!g.drawOfferBy;
@@ -598,51 +816,65 @@ function renderBoard() {
         confirmLabel: "Resign",
         danger: true,
       });
-      if (ok) doRequest("resignGame", { gameId: g.id });
+      if (ok) act("resignGame");
     };
     controls.append(draw, resign);
-    view.appendChild(controls);
+    out.push(controls);
   }
 
-  // Move list
-  if (state.moves.length) view.appendChild(moveList(state.moves));
+  return out;
+}
 
-  scroll.appendChild(view);
+function replayBar() {
+  const ply = shownPly();
+  const max = state.moves.length;
+  const live = state.replayPly == null;
 
-  // Animate the most recent move (from → to) when a new ply arrived.
-  const ply = state.moves.length;
-  if (ply > state.prevPly && g.lastFrom && g.lastTo) {
-    animateSlide(g.lastFrom, g.lastTo);
+  const bar = el("div", "replay-bar");
+  const mk = (label, title, disabled, fn) => {
+    const b = el("button", "btn ghost sm", label);
+    b.title = title;
+    b.disabled = disabled;
+    b.onclick = fn;
+    return b;
+  };
+  bar.appendChild(mk("⏮", "First position", ply === 0, () => setReplay(0)));
+  bar.appendChild(mk("‹", "Previous move", ply === 0, () => stepReplay(-1)));
+  const label = el(
+    "span",
+    "replay-pos" + (live ? " live" : ""),
+    live ? "Live" : `${ply} / ${max}`,
+  );
+  if (!live) {
+    label.title = "Back to the live position";
+    label.onclick = () => setReplay(max);
+    label.classList.add("clickable");
   }
-  state.prevPly = ply;
+  bar.appendChild(label);
+  bar.appendChild(mk("›", "Next move", ply >= max, () => stepReplay(1)));
+  bar.appendChild(mk("⏭", "Latest position", ply >= max, () => setReplay(max)));
+  return bar;
 }
 
 async function act(action) {
   try {
     await sdk.request(action, { gameId: state.gameId });
+    loadGame(false); // the event also refreshes; this is the fast path
   } catch (e) {
     toast(errText(e));
-  }
-}
-
-async function doRequest(action, params) {
-  try {
-    await sdk.request(action, params);
-    // state refresh arrives via the game event; also refresh immediately
     loadGame(false);
-  } catch (e) {
-    toast(errText(e));
   }
 }
 
-function playerStrip(g, color, tally) {
+function playerStrip(g, color, tally, live) {
   const person = color === "w" ? g.white : g.black;
-  const strip = el("div", "player-strip" + (g.status === "active" && g.turn === color ? " active" : ""));
+  const active = live && g.status === "active" && g.turn === color;
+  const strip = el("div", "player-strip" + (active ? " active" : ""));
   strip.appendChild(el("span", "clock-dot"));
   strip.appendChild(avatarEl(person, 30));
   const name = el("div", "name");
   name.appendChild(document.createTextNode(person?.name || "Waiting…"));
-  if (person?.id === (g.myColor === "w" ? g.white?.id : g.black?.id) && g.isPlayer) {
+  if (g.isPlayer && g.myColor === color) {
     name.appendChild(el("span", "badge", "YOU"));
   }
   const box = el("div");
@@ -664,11 +896,36 @@ function resultBanner(g) {
   banner.appendChild(el("div", null, head));
   banner.appendChild(el("div", "sub", "by " + (g.resultReason || "—")));
 
-  const again = el("button", "btn primary sm", "＋ New game");
+  // Rating movement (server stamps deltas at finish; null = unrated).
+  const ratings = el("div", "banner-ratings");
+  if (g.whiteRatingDelta == null && g.blackRatingDelta == null) {
+    ratings.appendChild(el("span", "badge", "UNRATED"));
+  } else if (g.myColor) {
+    const d = g.myRatingDelta ?? 0;
+    ratings.appendChild(
+      el("span", "delta " + (d >= 0 ? "up" : "down"), `ELO ${d >= 0 ? "+" : ""}${d}`),
+    );
+  } else {
+    const dw = g.whiteRatingDelta ?? 0;
+    const db = g.blackRatingDelta ?? 0;
+    ratings.appendChild(el("span", "delta " + (dw >= 0 ? "up" : "down"), `White ${dw >= 0 ? "+" : ""}${dw}`));
+    ratings.appendChild(el("span", "delta " + (db >= 0 ? "up" : "down"), `Black ${db >= 0 ? "+" : ""}${db}`));
+  }
+  banner.appendChild(ratings);
+
+  const again = el(
+    "button",
+    "btn primary sm",
+    g.tournamentId ? "⚔ Back to tournament" : "＋ New game",
+  );
   again.style.marginTop = "0.6rem";
   again.onclick = () => {
-    showLobby();
-    openNewGameModal();
+    if (g.tournamentId) {
+      showTournaments(g.tournamentId);
+    } else {
+      showLobby();
+      openNewGameModal();
+    }
   };
   banner.appendChild(again);
   return banner;
@@ -677,76 +934,100 @@ function resultBanner(g) {
 function moveList(moves) {
   const wrap = el("div", "moves");
   const table = el("table");
+  const shown = shownPly();
   for (let i = 0; i < moves.length; i += 2) {
     const tr = el("tr");
     tr.appendChild(el("td", "no", String(i / 2 + 1) + "."));
-    tr.appendChild(el("td", "san", moves[i]?.san || ""));
-    tr.appendChild(el("td", "san", moves[i + 1]?.san || ""));
+    for (const j of [i, i + 1]) {
+      const m = moves[j];
+      const td = el("td", "san", m?.san || "");
+      if (m) {
+        td.classList.add("clickable");
+        if (m.ply === shown) td.classList.add("current");
+        td.onclick = () => setReplay(m.ply);
+      }
+      tr.appendChild(td);
+    }
     table.appendChild(tr);
   }
   wrap.appendChild(table);
-  // keep newest move in view
-  requestAnimationFrame(() => (wrap.scrollTop = wrap.scrollHeight));
+  // keep the newest (or currently shown) move in view
+  requestAnimationFrame(() => {
+    const cur = wrap.querySelector(".current");
+    if (cur && state.replayPly != null) cur.scrollIntoView({ block: "nearest" });
+    else wrap.scrollTop = wrap.scrollHeight;
+  });
   return wrap;
 }
 
-function onBoardClick(e) {
-  const cell = e.target.closest(".square");
-  if (!cell) return;
-  const g = state.game;
-  if (!(g.status === "active" && g.myTurn)) return;
-  const sq = cell.dataset.sq;
-  const chess = state.chess;
-
-  // clicking a legal target completes the move
-  if (state.selected) {
-    const legal = chess
-      .moves({ square: state.selected, verbose: true })
-      .some((m) => m.to === sq);
-    if (legal) {
-      attemptMove(state.selected, sq);
-      return;
-    }
-  }
-
-  const piece = chess.get(sq);
-  if (piece && piece.color === g.myColor) {
-    state.selected = state.selected === sq ? null : sq;
-    renderBoard();
-  } else {
-    if (state.selected) {
-      state.selected = null;
-      renderBoard();
-    }
-  }
-}
-
-function attemptMove(from, to) {
-  const piece = state.chess.get(from);
-  const isPromo =
-    piece &&
-    piece.type === "p" &&
-    ((piece.color === "w" && to[1] === "8") || (piece.color === "b" && to[1] === "1"));
-  if (isPromo) {
-    promotionPicker(piece.color, (choice) => sendMove(from, to, choice));
-  } else {
-    sendMove(from, to);
-  }
-}
-
+/**
+ * Optimistic move: apply to the local mirror and render immediately, then
+ * confirm with the server. On rejection (or a stale race) the authoritative
+ * state is refetched and the board snaps back.
+ */
 async function sendMove(from, to, promotion) {
-  state.selected = null;
+  if (state.pending) return;
+  const chess = state.chess;
+  let mv;
   try {
-    await sdk.request("makeMove", { gameId: state.gameId, from, to, promotion });
-    loadGame(false); // event will also refresh; idempotent
+    mv = chess.move({ from, to, promotion });
+  } catch {
+    return;
+  }
+  if (!mv) return;
+
+  state.pending = true;
+  boardApi?.clearSelection();
+
+  const g = state.game;
+  g.fen = chess.fen();
+  g.turn = chess.turn();
+  g.inCheck = chess.inCheck();
+  g.lastFrom = mv.from;
+  g.lastTo = mv.to;
+  g.drawOfferBy = null;
+  g.myTurn = false;
+  state.moves.push({
+    ply: state.moves.length + 1,
+    color: mv.color,
+    san: mv.san,
+    uci: mv.from + mv.to + (mv.promotion ?? ""),
+    fenAfter: chess.fen(),
+  });
+  renderBoard();
+
+  try {
+    const res = await sdk.request("makeMove", { gameId: state.gameId, from, to, promotion });
+    state.pending = false;
+    if (res?.game && state.gameId === res.game.id) {
+      state.game = res.game;
+      if (res.game.status !== "active") {
+        // Terminal move — pull the full authoritative record (deltas, reason).
+        loadGame(false);
+      } else if (state.view === "board") {
+        renderBoard();
+      }
+    }
   } catch (e) {
-    toast(errText(e));
-    renderBoard();
+    state.pending = false;
+    // STALE_MOVE = someone/something got there first; just resync silently.
+    if (!String(errText(e)).includes("STALE_MOVE")) toast(errText(e));
+    loadGame(false);
   }
 }
 
-function promotionPicker(color, cb) {
+// Promotion chooser. Resolves the picked piece, or null if cancelled. The
+// board awaits this before completing the move, so cancelling just leaves the
+// current position untouched (the board clears its own selection).
+function pickPromotion(color, cb) {
   const overlay = el("div", "overlay");
+  let done = false;
+  const finish = (choice) => {
+    if (done) return;
+    done = true;
+    overlay.remove();
+    cb(choice);
+  };
   const modal = el("div", "modal");
   modal.appendChild(el("h2", null, "Promote to"));
   const row = el("div", "promo");
@@ -755,41 +1036,433 @@ function promotionPicker(color, cb) {
     const gl = el("span", "glyph " + color, GLYPH[t]);
     gl.classList.add("piece", color);
     c.appendChild(gl);
-    c.onclick = () => {
-      overlay.remove();
-      cb(t);
-    };
+    c.onclick = () => finish(t);
     row.appendChild(c);
   });
   modal.appendChild(row);
+  const actions = el("div", "modal-actions");
+  const cancel = el("button", "btn ghost", "Cancel");
+  cancel.onclick = () => finish(null);
+  actions.appendChild(cancel);
+  modal.appendChild(actions);
   overlay.appendChild(modal);
   overlay.addEventListener("click", (e) => {
-    if (e.target === overlay) overlay.remove();
+    if (e.target === overlay) finish(null);
   });
   document.body.appendChild(overlay);
 }
 
-function animateSlide(fromSq, toSq) {
-  requestAnimationFrame(() => {
-    const board = app.querySelector(".board");
-    if (!board) return;
-    const fromEl = board.querySelector(`[data-sq="${fromSq}"]`);
-    const toEl = board.querySelector(`[data-sq="${toSq}"]`);
-    const piece = toEl?.querySelector(".piece");
-    if (!fromEl || !toEl || !piece) return;
-    const a = fromEl.getBoundingClientRect();
-    const b = toEl.getBoundingClientRect();
-    piece.style.setProperty("--slide-from", `translate(${a.left - b.left}px, ${a.top - b.top}px)`);
-    piece.classList.add("sliding");
-    piece.addEventListener(
-      "animationend",
-      () => {
-        piece.classList.remove("sliding");
-        piece.style.removeProperty("--slide-from");
-      },
-      { once: true },
-    );
+// ===========================================================================
+// TOURNAMENTS
+// ===========================================================================
+
+function showTournaments(detailId) {
+  state.view = "tournaments";
+  state.gameId = null;
+  state.tSelectedId = detailId ?? null;
+  state.tCreating = false;
+  clearSubs();
+  renderShell();
+  scrollEl().appendChild(spinnerView());
+  tourneySub = sdk.subscribe("chess.tournaments", () => {
+    if (state.view === "tournaments") renderTournaments();
   });
+  renderTournaments();
+}
+
+async function renderTournaments() {
+  if (state.tSelectedId) await renderTournamentDetail();
+  else await renderTournamentList();
+}
+
+async function renderTournamentList() {
+  const gen = ++tourneyGen;
+  let data;
+  try {
+    data = await sdk.request("tournament.list", {});
+  } catch (e) {
+    if (gen !== tourneyGen || state.view !== "tournaments") return;
+    const scroll = scrollEl();
+    if (scroll) {
+      scroll.innerHTML = "";
+      const view = el("div", "view");
+      view.appendChild(errorState(errText(e), "Retry", () => renderTournaments()));
+      scroll.appendChild(view);
+    }
+    return;
+  }
+  if (gen !== tourneyGen || state.view !== "tournaments" || state.tSelectedId) return;
+
+  const scroll = scrollEl();
+  if (!scroll) return;
+  scroll.innerHTML = "";
+  const view = el("div", "view");
+
+  const head = el("div", "t-head");
+  head.appendChild(el("div", "section-title", "Tournaments"));
+  const add = el("button", "btn primary sm", state.tCreating ? "Close" : "＋ New tournament");
+  add.onclick = () => {
+    state.tCreating = !state.tCreating;
+    renderTournaments();
+  };
+  head.appendChild(add);
+  view.appendChild(head);
+
+  if (state.tCreating) view.appendChild(tournamentCreateForm());
+
+  const active = data.tournaments.filter((t) => t.status !== "finished");
+  const finished = data.tournaments.filter((t) => t.status === "finished");
+
+  view.appendChild(el("div", "section-title", "Open & active"));
+  if (active.length === 0) {
+    view.appendChild(
+      el("div", "empty", "No active tournaments. Create one and invite the server to compete."),
+    );
+  } else {
+    const list = el("div", "cards");
+    active.forEach((t) => list.appendChild(tournamentCard(t)));
+    view.appendChild(list);
+  }
+
+  if (finished.length > 0) {
+    view.appendChild(el("div", "section-title", "Past champions"));
+    const list = el("div", "cards");
+    finished.forEach((t) => list.appendChild(tournamentCard(t)));
+    view.appendChild(list);
+  }
+
+  scroll.appendChild(view);
+}
+
+const T_STATUS = {
+  registration: "Registration open",
+  in_progress: "In progress",
+  finished: "Finished",
+};
+
+function tournamentCard(t) {
+  const card = el("div", "card");
+  card.appendChild(avatarEl(t.status === "finished" ? t.champion : t.creator));
+
+  const players = el("div", "players");
+  const vs = el("div", "vs");
+  vs.appendChild(el("span", null, t.name));
+  players.appendChild(vs);
+
+  const meta = el("div", "meta");
+  meta.appendChild(el("span", "badge t-" + t.status, T_STATUS[t.status] || t.status));
+  meta.appendChild(el("span", null, `${t.entrantCount}/${t.bracketSize} players`));
+  meta.appendChild(
+    el(
+      "span",
+      null,
+      t.status === "finished"
+        ? `Champion: ${t.champion?.name ?? "Player"}`
+        : `by ${t.creator?.name ?? "Player"}`,
+    ),
+  );
+  players.appendChild(meta);
+  card.appendChild(players);
+
+  card.addEventListener("click", () => {
+    state.tSelectedId = t.id;
+    renderTournaments();
+  });
+  return card;
+}
+
+function tournamentCreateForm() {
+  const form = el("div", "t-create");
+  form.appendChild(el("h2", null, "Create a tournament"));
+  form.appendChild(
+    el(
+      "p",
+      "hint",
+      "You become the organizer and first entrant. Start the bracket once at least two players have joined. Games are untimed.",
+    ),
+  );
+
+  const name = el("input", "input");
+  name.type = "text";
+  name.maxLength = 50;
+  name.placeholder = "Friday Night Chess";
+
+  const size = el("select", "input");
+  [
+    ["4", "4 players"],
+    ["8", "8 players"],
+    ["16", "16 players"],
+  ].forEach(([v, label]) => {
+    const o = el("option", null, label);
+    o.value = v;
+    if (v === "8") o.selected = true;
+    size.appendChild(o);
+  });
+
+  const seeding = el("select", "input");
+  [
+    ["elo", "Seed by ELO"],
+    ["random", "Random seeding"],
+  ].forEach(([v, label]) => {
+    const o = el("option", null, label);
+    o.value = v;
+    seeding.appendChild(o);
+  });
+
+  const grid = el("div", "t-form-grid");
+  const field = (label, input, wide) => {
+    const f = el("label", "field" + (wide ? " wide" : ""));
+    f.appendChild(el("span", "f-label", label));
+    f.appendChild(input);
+    return f;
+  };
+  grid.appendChild(field("Name", name, true));
+  grid.appendChild(field("Bracket", size));
+  grid.appendChild(field("Seeding", seeding));
+  form.appendChild(grid);
+
+  const actions = el("div", "modal-actions");
+  const create = el("button", "btn primary", "Create tournament");
+  create.onclick = async () => {
+    create.disabled = true;
+    try {
+      const res = await sdk.request("tournament.create", {
+        name: name.value,
+        bracketSize: Number(size.value),
+        seeding: seeding.value,
+      });
+      state.tCreating = false;
+      state.tSelectedId = res.id;
+      renderTournaments();
+    } catch (e) {
+      create.disabled = false;
+      toast(errText(e));
+    }
+  };
+  actions.appendChild(create);
+  form.appendChild(actions);
+  return form;
+}
+
+function roundName(round, totalRounds) {
+  const remaining = totalRounds - round;
+  if (remaining === 0) return "Final";
+  if (remaining === 1) return "Semifinals";
+  if (remaining === 2) return "Quarterfinals";
+  return `Round ${round}`;
+}
+
+async function renderTournamentDetail() {
+  const gen = ++tourneyGen;
+  const id = state.tSelectedId;
+  let data;
+  try {
+    data = await sdk.request("tournament.get", { tournamentId: id });
+  } catch (e) {
+    if (gen !== tourneyGen || state.view !== "tournaments") return;
+    toast(errText(e));
+    state.tSelectedId = null;
+    renderTournaments();
+    return;
+  }
+  if (gen !== tourneyGen || state.view !== "tournaments" || state.tSelectedId !== id) return;
+
+  const scroll = scrollEl();
+  if (!scroll) return;
+  scroll.innerHTML = "";
+  const view = el("div", "view");
+
+  const head = el("div", "t-head");
+  const back = el("button", "btn ghost sm", "‹ All tournaments");
+  back.onclick = () => {
+    state.tSelectedId = null;
+    renderTournaments();
+  };
+  head.appendChild(back);
+  view.appendChild(head);
+
+  const title = el("div", "t-title-row");
+  title.appendChild(el("h2", "t-name", data.name));
+  title.appendChild(el("span", "badge t-" + data.status, T_STATUS[data.status] || data.status));
+  view.appendChild(title);
+
+  const meta = el("div", "t-meta");
+  meta.appendChild(el("span", null, `${data.bracketSize}-player bracket`));
+  meta.appendChild(el("span", null, data.seeding === "elo" ? "ELO seeded" : "Randomly seeded"));
+  meta.appendChild(el("span", null, "Untimed games"));
+  meta.appendChild(el("span", null, `by ${data.creator?.name ?? "Player"}`));
+  view.appendChild(meta);
+
+  const req = async (action, params) => {
+    try {
+      await sdk.request(action, params);
+      renderTournaments();
+    } catch (e) {
+      toast(errText(e));
+      renderTournaments();
+    }
+  };
+
+  if (data.status === "registration") {
+    const hero = el("div", "t-hero");
+    const info = el("div");
+    info.appendChild(el("div", "t-hero-title", `${data.entries.length} of ${data.bracketSize} players`));
+    info.appendChild(
+      el("div", "hint", "The organizer can start once at least two players have joined."),
+    );
+    hero.appendChild(info);
+
+    const actions = el("div", "controls");
+    if (data.isEntered && !data.isCreator) {
+      const leave = el("button", "btn ghost sm", "Leave");
+      leave.onclick = async () => {
+        const ok = await confirmDialog({
+          title: "Leave tournament",
+          message: "Leave this tournament before it starts?",
+          confirmLabel: "Leave",
+          danger: true,
+        });
+        if (ok) req("tournament.leave", { tournamentId: data.id });
+      };
+      actions.appendChild(leave);
+    } else if (!data.isEntered && data.entries.length < data.bracketSize) {
+      const join = el("button", "btn primary sm", "Join tournament");
+      join.onclick = () => req("tournament.join", { tournamentId: data.id });
+      actions.appendChild(join);
+    }
+    if (data.isCreator) {
+      const cancel = el("button", "btn danger sm", "Cancel");
+      cancel.onclick = async () => {
+        const ok = await confirmDialog({
+          title: "Cancel tournament",
+          message: "Cancel this tournament and close registration?",
+          confirmLabel: "Cancel tournament",
+          danger: true,
+        });
+        if (ok) {
+          try {
+            await sdk.request("tournament.cancel", { tournamentId: data.id });
+            state.tSelectedId = null;
+          } catch (e) {
+            toast(errText(e));
+          }
+          renderTournaments();
+        }
+      };
+      const start = el("button", "btn primary sm", "Start bracket");
+      start.disabled = data.entries.length < 2;
+      start.onclick = async () => {
+        const ok = await confirmDialog({
+          title: "Start tournament",
+          message: `Lock ${data.entries.length} entrants and generate the bracket?`,
+          confirmLabel: "Start",
+        });
+        if (ok) req("tournament.start", { tournamentId: data.id });
+      };
+      actions.append(cancel, start);
+    }
+    hero.appendChild(actions);
+    view.appendChild(hero);
+
+    view.appendChild(el("div", "section-title", "Entrants"));
+    if (data.entries.length === 0) {
+      view.appendChild(el("div", "empty", "Nobody has joined yet."));
+    } else {
+      const grid = el("div", "entrants");
+      data.entries.forEach((entry) => {
+        const card = el("div", "entrant");
+        card.appendChild(avatarEl(entry, 28));
+        card.appendChild(el("span", "entrant-name", entry.name));
+        if (entry.seed) card.appendChild(el("span", "badge", "#" + entry.seed));
+        grid.appendChild(card);
+      });
+      view.appendChild(grid);
+    }
+  } else {
+    if (data.champion) {
+      const hero = el("div", "t-hero champion");
+      hero.appendChild(el("span", "crown", "👑"));
+      hero.appendChild(avatarEl(data.champion, 44));
+      const info = el("div");
+      info.appendChild(el("div", "t-hero-title", data.champion.name));
+      info.appendChild(el("div", "hint", "Tournament champion"));
+      hero.appendChild(info);
+      view.appendChild(hero);
+    }
+    view.appendChild(bracketEl(data));
+  }
+
+  scroll.appendChild(view);
+}
+
+function bracketEl(data) {
+  const totalRounds = Math.log2(data.bracketSize);
+  const scrollBox = el("div", "bracket-scroll");
+  const bracket = el("div", "bracket");
+
+  for (let round = 1; round <= totalRounds; round++) {
+    const matches = data.matches.filter((m) => m.round === round);
+    const col = el("div", "round");
+    col.appendChild(el("div", "round-title", roundName(round, totalRounds)));
+    const list = el("div", "round-matches");
+    matches.forEach((m) => list.appendChild(matchCard(m, data)));
+    col.appendChild(list);
+    bracket.appendChild(col);
+  }
+  scrollBox.appendChild(bracket);
+  return scrollBox;
+}
+
+function matchCard(m, data) {
+  const live = m.status === "active" && m.gameId;
+  const card = el("div", "match" + (live ? " live" : ""));
+
+  const playerLine = (p) => {
+    const row = el("div", "m-player" + (p && m.winnerId === p.id ? " winner" : "") + (p ? "" : " empty"));
+    if (!p) {
+      row.appendChild(el("span", null, "TBD"));
+      return row;
+    }
+    row.appendChild(avatarEl(p, 22));
+    row.appendChild(el("span", "m-name", p.name));
+    if (m.winnerId === p.id) row.appendChild(el("span", "m-win", "✓"));
+    // Organizer escape hatch: award a walkover against an AWOL player.
+    if (data.isCreator && m.status !== "finished" && m.player1 && m.player2) {
+      const ff = el("button", "m-forfeit", "⚑");
+      ff.title = `Forfeit ${p.name} (awards the win to the opponent)`;
+      ff.onclick = async (e) => {
+        e.stopPropagation();
+        const ok = await confirmDialog({
+          title: "Award forfeit",
+          message: `Forfeit ${p.name}? Their opponent advances.`,
+          confirmLabel: "Forfeit",
+          danger: true,
+        });
+        if (ok) {
+          try {
+            await sdk.request("tournament.forfeit", { matchId: m.id, userId: p.id });
+          } catch (err) {
+            toast(errText(err));
+          }
+          renderTournaments();
+        }
+      };
+      row.appendChild(ff);
+    }
+    return row;
+  };
+
+  card.appendChild(playerLine(m.player1));
+  card.appendChild(playerLine(m.player2));
+  if (live) {
+    card.appendChild(el("div", "m-action", "● Open match"));
+    card.classList.add("clickable");
+    card.addEventListener("click", () => openGame(m.gameId));
+  }
+  if (m.replayCount > 0) {
+    card.appendChild(el("div", "m-replay", `Drawn ${m.replayCount}× — replaying`));
+  }
+  return card;
 }
 
 // ===========================================================================
@@ -813,7 +1486,7 @@ function openLeaderboard() {
   } catch {
     /* fall through */
   }
-  toast("Leaderboard opens in the right sidebar.");
+  toast("Leaderboard opens in the right sidebar.", "info");
 }
 
 async function runLeaderboard() {
@@ -822,15 +1495,19 @@ async function runLeaderboard() {
   app.appendChild(scroll);
   scroll.appendChild(el("div", "spin"));
 
+  let gen = 0;
   const render = async () => {
+    const my = ++gen;
     let data;
     try {
       data = await sdk.request("getLeaderboard", {});
     } catch (e) {
+      if (my !== gen) return;
       scroll.innerHTML = "";
-      scroll.appendChild(el("div", "empty", errText(e)));
+      scroll.appendChild(errorState(errText(e), "Retry", () => render()));
       return;
     }
+    if (my !== gen) return; // an out-of-order response must not clobber a newer one
     scroll.innerHTML = "";
     const lb = el("div", "lb");
     const h = el("h1");
@@ -842,21 +1519,24 @@ async function runLeaderboard() {
     } else {
       data.entries.forEach((row) => {
         const r = el("div", "lb-row" + (row.isMe ? " me" : ""));
-        const rank = el("div", "lb-rank" + (row.rank <= 3 ? " top" + row.rank : ""), "#" + row.rank);
+        const rank = el("div", "lb-rank" + (row.rank <= 3 ? " top" + row.rank : ""), String(row.rank));
         r.appendChild(rank);
         r.appendChild(avatarEl({ id: row.userId, name: row.name, avatarUrl: row.avatarUrl }, 28));
-        const name = el("div", "lb-name", row.name);
-        const rec = el(
-          "div",
-          "lb-record",
-          `${row.wins}W · ${row.losses}L · ${row.draws}D`,
-        );
+        const nameRow = el("div", "lb-name-row");
+        nameRow.appendChild(el("span", "lb-name", row.name));
+        nameRow.appendChild(el("i", "presence " + (row.isOnline ? "on" : "off")));
+        const rec = el("div", "lb-record");
+        const w = el("b", null, String(row.wins));
+        rec.append(w, document.createTextNode(`–${row.losses}–${row.draws}`));
         const box = el("div");
         box.style.flex = "1";
         box.style.minWidth = "0";
-        box.append(name, rec);
+        box.append(nameRow, rec);
         r.appendChild(box);
         r.appendChild(el("div", "lb-rating", String(row.rating)));
+        r.addEventListener("click", () =>
+          showUserCard({ id: row.userId, name: row.name, avatarUrl: row.avatarUrl }),
+        );
         lb.appendChild(r);
       });
     }
@@ -864,6 +1544,9 @@ async function runLeaderboard() {
   };
 
   await render();
+  // Ratings only change when a game finishes — chess.leaderboard covers it.
   sdk.subscribe("chess.leaderboard", () => render());
-  sdk.subscribe("chess.lobby", () => render());
+  document.addEventListener("visibilitychange", () => {
+    if (!document.hidden) render();
+  });
 }
