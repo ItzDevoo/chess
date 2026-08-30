@@ -169,7 +169,7 @@ export function createBoard(root, opts) {
         // Promotion: repoint the <use> mid-slide. Rebuilding the node would restart the
         // transition and the piece would jump.
         const svg = p.el.querySelector("svg");
-        if (svg) setPieceType(svg, want.type);
+        if (svg) setPieceType(svg, want.type, p.color);
         p.el.setAttribute("aria-label", `${p.color === "w" ? "white" : "black"} ${PIECE_NAME[want.type]}`);
         p.type = want.type;
       }

@@ -1,122 +1,95 @@
-// The piece set — one definition, used by the board, the captured tally and the
+// The piece set - one definition, used by the board, the captured tally and the
 // promotion picker.
 //
-// WHY SVG AND NOT UNICODE. The pieces were `♚♛♜♝♞♟` rendered as text, which meant the
-// SHAPES came from whatever font each platform resolved those codepoints to. Windows,
-// iOS and Android each pick a different one, and some render them as colour emoji —
-// ignoring the CSS colour entirely, which is why mobile never matched the desktop. White
-// pieces were made purely with `-webkit-text-stroke`, a non-standard property that mobile
-// Safari draws inconsistently, so white was the worst affected. Inline SVG removes both
-// dependencies: identical geometry everywhere, no font resolution, no stroke hack.
+// ART: RhosGFX's chess set (https://rhosgfx.itch.io/), released CC0 1.0 - public domain.
+// CC0 carries no attribution or share-alike obligation, so it sits cleanly beside this
+// plugin's MIT licence with nothing to propagate. Recoloured from the original warm
+// cream-and-orange to neutral greys; the geometry is unmodified.
 //
-// WHY <symbol> + <use>. Each geometry is defined ONCE in a hidden sprite and referenced
-// by every instance — 32 board pieces plus every captured-tally entry share six shapes
-// instead of duplicating path data per piece. Moving a piece stays a CSS transform on the
-// wrapper; promotion is one attribute swap.
+// WHY SVG AND NOT UNICODE. The pieces used to be Unicode chess glyphs rendered as TEXT, so
+// the SHAPES came from whatever font each platform resolved those codepoints to - Windows,
+// iOS and Android each pick a different one, and some render them as colour emoji that
+// ignore CSS colour entirely. That is why mobile never matched the desktop. White pieces
+// were drawn purely with `-webkit-text-stroke`, a non-standard property mobile Safari
+// renders inconsistently. Inline SVG removes both dependencies.
 //
-// WHY COLOUR RIDES CUSTOM PROPERTIES. `<use>` clones the symbol into a SHADOW TREE, and
-// descendant selectors (`.piece.w path { fill: … }`) cannot cross that boundary — they
-// silently do nothing, leaving every piece the default black with no outline. Inherited
-// properties DO cross it, so fills and strokes read `var(--pc-fill)` / `var(--pc-line)`
-// set on the wrapper. This is the single most breakable thing in this file.
+// WHY <symbol> + <use>. Each geometry is defined ONCE in a hidden sprite and referenced by
+// every instance, so 32 board pieces plus every captured-tally entry share twelve shapes
+// rather than duplicating path data. Moving a piece stays a CSS transform on the wrapper;
+// promotion is one attribute swap, which is what keeps a promoting piece from jumping
+// mid-slide.
 //
-// The set is drawn so the silhouettes separate at ~28px, which is where a phone renders
-// them: the rook is the only flat top, the knight the only asymmetric piece, the queen the
-// only one with negative space in its crown, and the king the only one with a contrast
-// band. Original geometry — deliberately not Cburnett, whose CC-BY-SA share-alike would
-// not sit with this plugin's MIT licence.
+// WHY THE COLOURS ARE BAKED IN. An earlier hand-drawn version carried one shape per piece
+// and coloured it from CSS custom properties. That is elegant and it failed: a `use` clones
+// its symbol into a SHADOW TREE, so anything depending on styles reaching inside it is
+// fragile. This set ships separate light and dark artwork, so there is nothing to recolour
+// at runtime and nothing to inherit. If a future theme needs to repaint pieces, swap the
+// sprite rather than reaching into it.
+//
+// The class collision worth knowing about: every source file reused generic class names
+// (`.cls-2` and friends) for DIFFERENT colours. Merging them into one sprite document
+// without first inlining those fills lets whichever style block wins repaint every piece.
+// The fills below are already inlined.
 
 const SPRITE_ID = "chess-piece-sprite";
 
 const SPRITE = `
 <svg id="${SPRITE_ID}" width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false">
   <defs>
-    <symbol id="cp-k" viewBox="0 0 48 48">
-      <path fill="var(--pc-fill)" stroke="var(--pc-line)" stroke-width="1.7" stroke-linejoin="round"
-            d="M21.2 1.2h5.6v5h5v5.6h-5v5h-5.6v-5h-5V6.2h5z"/>
-      <path fill="var(--pc-fill)" stroke="var(--pc-line)" stroke-width="1.7" stroke-linejoin="round"
-            d="M24 12.5c-6.8 0-11 4.4-11 10 0 3.2 1.5 6.1 3.7 8h14.6c2.2-1.9 3.7-4.8 3.7-8 0-5.6-4.2-10-11-10z"/>
-      <path fill="var(--pc-ink)" stroke="var(--pc-line)" stroke-width="1.7" stroke-linejoin="round"
-            d="M16.4 30.5h15.2l1.5 4-1 3.5H15.9l-1-3.5z"/>
-      <path fill="var(--pc-fill)" stroke="var(--pc-line)" stroke-width="1.7" stroke-linejoin="round"
-            d="M14.5 39h19l2.5 5h-24z"/>
-    </symbol>
-    <symbol id="cp-q" viewBox="0 0 48 48">
-      <path fill="var(--pc-fill)" stroke="var(--pc-line)" stroke-width="1.7" stroke-linejoin="round"
-            d="M11.5 23L14 7.5l4.9 10.5L24 4l5.1 14L34 7.5 36.5 23z"/>
-      <circle fill="var(--pc-ink)" cx="14" cy="6" r="2.4"/>
-      <circle fill="var(--pc-ink)" cx="24" cy="3" r="2.4"/>
-      <circle fill="var(--pc-ink)" cx="34" cy="6" r="2.4"/>
-      <path fill="var(--pc-fill)" stroke="var(--pc-line)" stroke-width="1.7" stroke-linejoin="round"
-            d="M13.5 24.5h21l1.4 5-1.2 4.5H13.3l-1.2-4.5z"/>
-      <path fill="var(--pc-fill)" stroke="var(--pc-line)" stroke-width="1.7" stroke-linejoin="round"
-            d="M14.5 39h19l2.5 5h-24z"/>
-    </symbol>
-    <symbol id="cp-r" viewBox="0 0 48 48">
-      <path fill="var(--pc-fill)" stroke="var(--pc-line)" stroke-width="1.7" stroke-linejoin="round"
-            d="M13 9h5v5h3V9h6v5h3V9h5v10l-3 3v11l3 3v6H13v-6l3-3V22l-3-3z"/>
-    </symbol>
-    <symbol id="cp-b" viewBox="0 0 48 48">
-      <circle fill="var(--pc-fill)" stroke="var(--pc-line)" stroke-width="1.7" cx="24" cy="6.5" r="2.7"/>
-      <path fill="var(--pc-fill)" stroke="var(--pc-line)" stroke-width="1.7" stroke-linejoin="round"
-            d="M24 9.5c4.7 5.6 7.3 11.3 7.3 16.6 0 3.7-2.7 6.4-7.3 6.4s-7.3-2.7-7.3-6.4c0-5.3 2.6-11 7.3-16.6z"/>
-      <path fill="var(--pc-ink)" d="M20.1 14.6l2.8-2.8 8.9 8.9-2.8 2.8z"/>
-      <path fill="var(--pc-fill)" stroke="var(--pc-line)" stroke-width="1.7" stroke-linejoin="round"
-            d="M15.5 33.5h17l1 4.5H14.5z"/>
-      <path fill="var(--pc-fill)" stroke="var(--pc-line)" stroke-width="1.7" stroke-linejoin="round"
-            d="M14.5 39h19l2.5 5h-24z"/>
-    </symbol>
-    <symbol id="cp-n" viewBox="0 0 48 48">
-      <path fill="var(--pc-fill)" stroke="var(--pc-line)" stroke-width="1.7" stroke-linejoin="round"
-            d="M29.5 5C26 4 20.5 8.5 18.5 13.5L16.5 18.5 11 20.5 13.5 25 20.5 22.5C17.5 24 15 26 15 30V34.5H35.5V30C36.5 22 34.5 15.5 30.5 12.5z"/>
-      <circle fill="var(--pc-ink)" cx="27" cy="14" r="1.8"/>
-      <path fill="var(--pc-fill)" stroke="var(--pc-line)" stroke-width="1.7" stroke-linejoin="round"
-            d="M15.5 34.5h17l1 4H14.5z"/>
-      <path fill="var(--pc-fill)" stroke="var(--pc-line)" stroke-width="1.7" stroke-linejoin="round"
-            d="M14.5 39h19l2.5 5h-24z"/>
-    </symbol>
-    <symbol id="cp-p" viewBox="0 0 48 48">
-      <path fill="var(--pc-fill)" stroke="var(--pc-line)" stroke-width="1.7" stroke-linejoin="round"
-            d="M24 11a6.2 6.2 0 0 1 3.7 11.1c2.7 2 4.4 5 4.8 8.7H15.5c.4-3.7 2.1-6.7 4.8-8.7A6.2 6.2 0 0 1 24 11z"/>
-      <path fill="var(--pc-fill)" stroke="var(--pc-line)" stroke-width="1.7" stroke-linejoin="round"
-            d="M16.5 32.5h15l1.2 5.5H15.3z"/>
-      <path fill="var(--pc-fill)" stroke="var(--pc-line)" stroke-width="1.7" stroke-linejoin="round"
-            d="M15.5 39h17l2 5h-21z"/>
-    </symbol>
+    <symbol id="cp-wk" viewBox="0 0 72 72"><g id="Lichess"><path d="M55.96 26.96c-2.17-1.02-4.67-1.85-7.43-2.47.71-.99 1.13-2.2 1.13-3.5v-4.13c0-3.17-2.48-5.78-5.6-5.99v-.37c0-3.31-2.69-6-6-6h-4.13c-3.31 0-6 2.69-6 6v.37c-3.12.21-5.6 2.81-5.6 5.99v4.13c0 1.31.42 2.52 1.13 3.5-2.76.62-5.26 1.45-7.43 2.47-3 1.41-4.58 4.78-3.76 8l4.72 18.42-1.58 1.52c-.16.15-.3.31-.44.48a6.31 6.31 0 0 0-1.51 4.1v2.85c0 2.85 2.32 5.17 5.17 5.17h34.72c2.85 0 5.17-2.32 5.17-5.17v-2.85c0-1.49-.54-2.94-1.51-4.1-.14-.18-.29-.35-.44-.48l-1.58-1.52 4.72-18.42c.83-3.22-.75-6.58-3.75-7.99Z" style="fill:#141417"/><path d="M33.93 8.5h4.13c1.1 0 2 .9 2 2v17.32h-8.13V10.5c0-1.1.9-2 2-2" fill="#d2d2da"/><rect width="8.13" height="19.32" x="31.93" y="9.26" fill="#d2d2da" rx="2" ry="2" transform="rotate(90 36 18.93)"/><path d="M54.26 30.58c-4.45-2.1-10.98-3.42-18.26-3.42s-13.8 1.32-18.26 3.42c-1.27.6-1.93 2.02-1.58 3.38l5.3 20.68-3.27 3.14c-.05.05-.09.11-.13.16-.37.43-.59.97-.59 1.54v2.85c0 .65.53 1.17 1.17 1.17h34.71c.65 0 1.17-.53 1.17-1.17v-2.85c0-.57-.22-1.11-.59-1.54-.05-.05-.08-.11-.13-.16l-3.27-3.14 5.3-20.68c.35-1.36-.31-2.78-1.58-3.38Z" style="fill:#fcfcfd"/><path d="M36 49.35c-6.16 0-11.94-1.53-16.97-4.21l2.44 9.51h29.07l2.44-9.51c-5.03 2.68-10.81 4.21-16.97 4.21Z" style="fill:#e9e9ee"/><path d="M17.47 62.33c0 .65.53 1.17 1.17 1.17h34.71c.65 0 1.17-.53 1.17-1.17v-2.85c0-.57-.22-1.11-.59-1.54H18.06c-.37.43-.59.97-.59 1.54z" fill="#d2d2da"/></g></symbol>
+    <symbol id="cp-wq" viewBox="0 0 72 72"><g id="Lichess"><path d="M20.65 67.5c-2.85 0-5.17-2.32-5.17-5.17v-2.85c0-1.5.54-2.95 1.52-4.1.13-.16.27-.32.41-.46l.54-.52a16.26 16.26 0 0 1-3.5-5.55L8.28 32.43c-.97-2.59-.34-5.5 1.6-7.41 2.83-2.79 6.46-4.32 10.22-4.32.25 0 .5 0 .75.02 1.24-2.04 3.06-3.67 5.37-4.83-.08-.49-.12-1-.12-1.5 0-5.45 4.43-9.89 9.89-9.89s9.89 4.43 9.89 9.89q0 .765-.12 1.5c2.32 1.16 4.14 2.79 5.37 4.83.25-.01.5-.02.75-.02 3.76 0 7.39 1.53 10.22 4.32a6.941 6.941 0 0 1 1.6 7.41l-6.17 16.42c-.79 2.09-1.98 3.97-3.5 5.54l.53.5c.17.16.31.33.45.49.03.03.05.06.07.08q.48.585.81 1.29c.06.12.12.25.17.37.01.04.1.27.12.35.21.58.33 1.26.33 1.93v2.9c0 2.85-2.32 5.17-5.17 5.17H20.65Z" style="fill:#141417"/><path d="M49.04 27.9c0 7.2-5.84 13.04-13.04 13.04S22.96 35.1 22.96 27.9 28.8 17.85 36 17.85 49.04 20.7 49.04 27.9" fill="#d2d2da"/><path d="M59.31 27.87c-2.97-2.93-11.03-7.85-23.31 7.15-12.28-14.99-20.33-10.07-23.31-7.15-.83.82-1.08 2.06-.67 3.15l6.17 16.42a12.24 12.24 0 0 0 11.46 7.93h12.7c5.1 0 9.66-3.16 11.46-7.93l6.17-16.42c.41-1.09.16-2.34-.67-3.15" fill="#fcfcfd"/><circle cx="36" cy="14.39" r="5.89" fill="#fcfcfd"/><path d="M36 49.97c-6.89 0-13.32-1.87-18.77-5.11l.97 2.58a12.24 12.24 0 0 0 11.46 7.93h12.7c5.1 0 9.66-3.16 11.46-7.93l.97-2.58c-5.46 3.24-11.89 5.11-18.77 5.11Z" style="fill:#e9e9ee"/><path d="M51.92 57.93s-.08-.1-.12-.14l-1.82-1.74a5.007 5.007 0 0 0-3.46-1.39H25.48c-1.29 0-2.53.5-3.46 1.39l-1.82 1.74c-.05.05-.09.11-.13.16-.37.43-.59.97-.59 1.54v2.85c0 .65.53 1.17 1.17 1.17h30.7c.65 0 1.17-.53 1.17-1.17v-2.9c0-.56-.24-1.07-.6-1.5Z" fill="#fcfcfd"/><path d="M19.48 62.33c0 .65.53 1.17 1.17 1.17h30.7c.65 0 1.17-.53 1.17-1.17v-2.85c0-.57-.22-1.11-.59-1.54H20.06c-.37.43-.59.97-.59 1.54v2.85Z" fill="#d2d2da"/></g></symbol>
+    <symbol id="cp-wr" viewBox="0 0 72 72"><path d="M52.53 11.56h-4.65a6 6 0 0 0-4.78 2.37 6 6 0 0 0-4.78-2.37h-4.65a6 6 0 0 0-4.78 2.37 6 6 0 0 0-4.78-2.37h-4.65c-3.31 0-6 2.69-6 6v10.35c0 1.43.49 2.83 1.38 3.96l2.61 3.27v17.64l-2.03 1.95a6.1 6.1 0 0 0-.8.94 6.307 6.307 0 0 0-1.16 3.65v2.85c0 2.85 2.32 5.17 5.17 5.17h34.72c2.85 0 5.17-2.32 5.17-5.17v-2.85c0-1.31-.4-2.58-1.16-3.65-.25-.35-.52-.67-.79-.93l-2.04-1.96V35.14l2.6-3.27a6.407 6.407 0 0 0 1.39-3.96V17.56c0-3.31-2.69-6-6-6Z" style="fill:#141417"/><path d="M21.46 27.92h29.07v30.05H21.46z" style="fill:#e9e9ee"/><path d="M54.1 57.97c-.09-.12-.18-.24-.29-.34l-3.27-3.14H21.46l-3.27 3.14c-.11.11-.21.22-.29.34-.28.39-.43.86-.43 1.35v2.85c0 .65.53 1.17 1.17 1.17h34.71c.65 0 1.17-.53 1.17-1.17v-2.85c0-.49-.15-.96-.43-1.35Zm-1.57-42.41h-4.65c-1.1 0-2 .9-2 2v3.22h-5.55v-3.22c0-1.1-.9-2-2-2h-4.65c-1.1 0-2 .9-2 2v3.22h-5.55v-3.22c0-1.1-.9-2-2-2h-4.65c-1.1 0-2 .9-2 2v10.35q0 .195.03.39c.04.26.13.51.26.74.06.12.14.23.22.33l3.48 4.36h29.07l3.48-4.36c.33-.42.51-.93.51-1.46V17.56c0-1.1-.9-2-2-2" style="fill:#fcfcfd"/><path d="M17.47 62.17c0 .65.53 1.17 1.17 1.17h34.71c.65 0 1.17-.53 1.17-1.17v-2.85c0-.49-.15-.96-.43-1.35H17.9c-.28.39-.43.86-.43 1.35z" style="fill:#d2d2da"/><path d="M54.53 27.92H17.47c0 .53.18 1.05.51 1.46l3.48 4.36h29.07l3.48-4.36c.33-.42.51-.93.51-1.46Z" style="fill:#bcbcc6"/></symbol>
+    <symbol id="cp-wb" viewBox="0 0 72 72"><g id="Lichess"><path d="m56.57 54.9-1.91-1.83c-.42-.4-.87-.76-1.35-1.06 1.94-3.16 3.01-6.82 3.01-10.6 0-5.26-3.86-12.87-11.47-22.62a9.873 9.873 0 0 0 1.03-4.39c0-5.45-4.43-9.89-9.88-9.89s-9.89 4.43-9.89 9.89c0 1.54.36 3.04 1.03 4.39-7.61 9.76-11.47 17.36-11.47 22.62 0 3.78 1.07 7.45 3.01 10.6-.48.31-.93.66-1.35 1.07l-1.88 1.81c-.3.28-.57.6-.82.95a6.307 6.307 0 0 0-1.16 3.65v2.85c0 2.85 2.32 5.17 5.17 5.17h34.71c2.85 0 5.17-2.32 5.17-5.17v-2.85c0-1.31-.4-2.57-1.17-3.67-.24-.34-.5-.64-.78-.91Z" style="fill:#141417"/><path d="M39.81 18.87a5.851 5.851 0 0 0 2.07-4.48c0-3.25-2.63-5.89-5.89-5.89s-5.89 2.63-5.89 5.89c0 1.8.81 3.4 2.07 4.48-4.82 5.93-12.51 16.35-12.51 22.53 0 9.01 7.31 16.32 16.32 16.32S52.3 50.41 52.3 41.4c0-6.19-7.69-16.61-12.51-22.53Z" fill="#fcfcfd"/><path d="M51.81 38.27C50.34 45.21 43.82 50.44 36 50.44s-14.34-5.23-15.81-12.17c-.33 1.12-.52 2.18-.52 3.13 0 9.01 7.31 16.32 16.32 16.32s16.32-7.31 16.32-16.32c0-.95-.19-2.01-.52-3.13Z" style="fill:#e9e9ee"/><path d="M54.1 58.13c-.09-.12-.18-.24-.29-.34l-1.91-1.83a4.686 4.686 0 0 0-3.25-1.31h-25.3c-1.21 0-2.38.47-3.25 1.31l-1.91 1.83c-.11.11-.21.22-.29.34-.28.39-.43.86-.43 1.35v2.85c0 .65.53 1.17 1.17 1.17h34.71c.65 0 1.17-.53 1.17-1.17v-2.85c0-.49-.15-.96-.43-1.35Z" fill="#fcfcfd"/><path d="M36 34.94c3.88 0 7.48 1.32 10.49 3.6.9.68 2.11-.34 1.61-1.35-2.97-6.03-7.29-9.83-12.1-9.83s-9.13 3.8-12.1 9.83c-.5 1.01.71 2.03 1.61 1.35 3.01-2.27 6.61-3.6 10.49-3.6" style="fill:#bcbcc6"/><path d="M17.47 62.33c0 .65.53 1.17 1.17 1.17h34.71c.65 0 1.17-.53 1.17-1.17v-2.85c0-.49-.15-.96-.43-1.35H17.9c-.28.39-.43.86-.43 1.35z" style="fill:#d2d2da"/></g></symbol>
+    <symbol id="cp-wn" viewBox="0 0 72 72"><path d="m58 54.74-1.55-1.49c5.76-22.22-.61-33.41-7.13-38.91-3.03-2.56-6.88-3.98-11.18-4.15l-2.28-3.2a5.578 5.578 0 0 0-4.53-2.33c-1.57 0-3.07.67-4.12 1.83-2.03 2.24-3.02 5.01-2.9 7.89-3 2.44-3.98 5.63-4.23 6.64l-1.28 4.15c-.14.45-.38.86-.71 1.19l-3.84 3.93c-1.65 1.69-2.43 4-2.14 6.34a7.679 7.679 0 0 0 3.79 5.73l.77.42c1.33.73 2.84 1.12 4.37 1.12.99 0 1.97-.16 2.9-.48-3.36 3.34-4.48 6.98-4.85 9.15l-2.23 2.14c-.16.15-.3.31-.44.48a6.31 6.31 0 0 0-1.51 4.1v2.85c0 2.85 2.32 5.17 5.17 5.17h34.7c2.85 0 5.17-2.32 5.17-5.17v-2.85c0-1.49-.54-2.94-1.51-4.09-.14-.17-.28-.33-.44-.48Z" style="fill:#141417"/><path d="M55.37 57.78c-.05-.05-.08-.11-.13-.16l-3.27-3.14c6.1-21.19 1.05-31.8-5.23-37.09-2.99-2.53-6.87-3.43-10.64-3.18l-3.49-4.9c-.58-.81-1.76-.89-2.43-.14-1.21 1.34-2.58 3.74-1.49 7.13-.4.21-.78.43-1.15.67-2.97 1.93-3.59 5.09-3.59 5.09l-1.32 4.29c-.33 1.06-.9 2.02-1.67 2.81l-3.85 3.93a3.72 3.72 0 0 0 .71 5.77l.78.42c1.56.86 3.46.83 5-.06.81-.55 1.82-.67 2.76-.39 5.27 1.56 9.52-2.67 9.52-2.67-.45 4.76-2.94 6.05-4.83 7.04-8.29 4.32-8.15 11.29-8.15 11.29l-3.27 3.14-.13.16c-.37.43-.59.97-.59 1.54v2.85c0 .65.53 1.17 1.17 1.17h34.7c.65 0 1.17-.53 1.17-1.17v-2.85c0-.57-.22-1.11-.59-1.54Z" style="fill:#fcfcfd"/><path d="M33.74 23.98c-.04-.53-.47-.96-1-1-1.04-.09-2.15.29-2.99 1.13s-1.22 1.94-1.13 2.99c.04.53.47.96 1 1 1.04.09 2.15-.29 2.99-1.13s1.22-1.94 1.13-2.99" style="fill:#bcbcc6"/><path d="M37.43 50.81c-4.37 0-8.46-1.11-11.97-3.04-2.63 3.45-2.57 6.72-2.57 6.72h29.07c1.07-3.72 1.79-7.12 2.23-10.21-4.27 4.03-10.2 6.54-16.77 6.54Z" style="fill:#e9e9ee"/><path d="M18.9 62.17c0 .65.53 1.17 1.17 1.17h34.71c.65 0 1.17-.53 1.17-1.17v-2.85c0-.57-.22-1.11-.59-1.54H19.49c-.37.43-.59.97-.59 1.54z" style="fill:#d2d2da"/></symbol>
+    <symbol id="cp-wp" viewBox="0 0 72 72"><g id="Lichess"><path d="M54.38 59.17c-.08-.97-.31-1.92-.7-2.82-.19-.43-.38-.81-.61-1.17l-4.83-7.62c.52-.89.81-1.92.81-3.02v-2.05c0-.99-.24-1.92-.66-2.74 1.33-2.21 2.05-4.76 2.05-7.42 0-7.96-6.48-14.44-14.44-14.44s-14.44 6.48-14.44 14.44c0 2.66.72 5.21 2.05 7.42a5.99 5.99 0 0 0-.66 2.74v2.05c0 1.1.3 2.13.82 3.02l-4.83 7.63c-.22.35-.42.73-.6 1.15-.39.9-.63 1.85-.71 2.86-.02.21-.03.42-.03.64v2.49c0 2.85 2.32 5.17 5.17 5.17h26.48c2.85 0 5.17-2.32 5.17-5.17v-2.49c0-.21-.01-.41-.04-.67" style="fill:#141417"/><path d="M50.39 59.48c-.04-.53-.17-1.05-.38-1.54-.09-.21-.19-.42-.32-.61l-9.13-14.42h-9.11l-9.13 14.42c-.12.2-.23.4-.32.61-.21.49-.34 1.01-.38 1.54 0 .12-.03.24-.03.36v2.49c0 .65.53 1.17 1.17 1.17h26.48c.65 0 1.17-.53 1.17-1.17v-2.49c0-.12-.02-.24-.03-.36Z" fill="#fcfcfd"/><circle cx="36" cy="32.34" r="10.44" fill="#fcfcfd"/><rect width="18.11" height="6.05" x="26.95" y="40.5" rx="2" ry="2" style="fill:#e9e9ee"/><path d="M21.58 59.84v2.49c0 .65.53 1.17 1.17 1.17h26.48c.65 0 1.17-.53 1.17-1.17v-2.49c0-.12-.02-.24-.03-.36-.04-.53-.17-1.05-.38-1.54h-28c-.21.49-.34 1.01-.38 1.54 0 .12-.03.24-.03.36" style="fill:#d2d2da"/></g></symbol>
+    <symbol id="cp-bk" viewBox="0 0 72 72"><g id="Lichess"><path d="M55.96 26.96c-2.17-1.02-4.67-1.85-7.43-2.47.71-.99 1.13-2.2 1.13-3.5v-4.13c0-3.17-2.48-5.78-5.6-5.99v-.37c0-3.31-2.69-6-6-6h-4.13c-3.31 0-6 2.69-6 6v.37c-3.12.21-5.6 2.81-5.6 5.99v4.13c0 1.31.42 2.52 1.13 3.5-2.76.62-5.26 1.45-7.43 2.47-3 1.41-4.58 4.78-3.76 8l4.72 18.42-1.58 1.52c-.16.15-.3.31-.44.48a6.31 6.31 0 0 0-1.51 4.1v2.85c0 2.85 2.32 5.17 5.17 5.17h34.72c2.85 0 5.17-2.32 5.17-5.17v-2.85c0-1.49-.54-2.94-1.51-4.1-.14-.18-.29-.35-.44-.48l-1.58-1.52 4.72-18.42c.83-3.22-.75-6.58-3.75-7.99Z" style="fill:#141417"/><path d="M33.93 8.5h4.13c1.1 0 2 .9 2 2v17.32h-8.13V10.5c0-1.1.9-2 2-2" fill="#3e3e47"/><rect width="8.13" height="19.32" x="31.93" y="9.26" fill="#3e3e47" rx="2" ry="2" transform="rotate(90 36 18.93)"/><path d="M54.26 30.58c-4.45-2.1-10.98-3.42-18.26-3.42s-13.8 1.32-18.26 3.42c-1.27.6-1.93 2.02-1.58 3.38l5.3 20.68-3.27 3.14c-.05.05-.09.11-.13.16-.37.43-.59.97-.59 1.54v2.85c0 .65.53 1.17 1.17 1.17h34.71c.65 0 1.17-.53 1.17-1.17v-2.85c0-.57-.22-1.11-.59-1.54-.05-.05-.08-.11-.13-.16l-3.27-3.14 5.3-20.68c.35-1.36-.31-2.78-1.58-3.38Z" style="fill:#585863"/><path d="M36 49.35c-6.16 0-11.94-1.53-16.97-4.21l2.44 9.51h29.07l2.44-9.51c-5.03 2.68-10.81 4.21-16.97 4.21Z" fill="#3e3e47"/><path d="M17.47 62.33c0 .65.53 1.17 1.17 1.17h34.71c.65 0 1.17-.53 1.17-1.17v-2.85c0-.57-.22-1.11-.59-1.54H18.06c-.37.43-.59.97-.59 1.54z" style="fill:#2b2b32"/></g></symbol>
+    <symbol id="cp-bq" viewBox="0 0 72 72"><g id="Lichess"><path d="M20.65 67.5c-2.85 0-5.17-2.32-5.17-5.17v-2.85c0-1.5.54-2.95 1.52-4.1.13-.16.27-.32.41-.46l.54-.52a16.26 16.26 0 0 1-3.5-5.55L8.28 32.43c-.97-2.59-.34-5.5 1.6-7.41 2.83-2.79 6.46-4.32 10.22-4.32.25 0 .5 0 .75.02 1.24-2.04 3.06-3.67 5.37-4.83-.08-.49-.12-1-.12-1.5 0-5.45 4.43-9.89 9.89-9.89s9.89 4.43 9.89 9.89q0 .765-.12 1.5c2.32 1.16 4.14 2.79 5.37 4.83.25-.01.5-.02.75-.02 3.76 0 7.39 1.53 10.22 4.32a6.941 6.941 0 0 1 1.6 7.41l-6.17 16.42c-.79 2.09-1.98 3.97-3.5 5.54l.53.5c.17.16.31.33.45.49.03.03.05.06.07.08q.48.585.81 1.29c.06.12.12.25.17.37.01.04.1.27.12.35.21.58.33 1.26.33 1.93v2.9c0 2.85-2.32 5.17-5.17 5.17H20.65Z" style="fill:#141417"/><path d="M49.04 27.9c0 7.2-5.84 13.04-13.04 13.04S22.96 35.1 22.96 27.9 28.8 17.85 36 17.85 49.04 20.7 49.04 27.9" fill="#2b2b32"/><path d="M59.31 27.87c-2.97-2.93-11.03-7.85-23.31 7.15-12.28-14.99-20.33-10.07-23.31-7.15-.83.82-1.08 2.06-.67 3.15l6.17 16.42a12.24 12.24 0 0 0 11.46 7.93h12.7c5.1 0 9.66-3.16 11.46-7.93l6.17-16.42c.41-1.09.16-2.34-.67-3.15" fill="#585863"/><circle cx="36" cy="14.39" r="5.89" fill="#585863"/><path d="M36 49.97c-6.89 0-13.32-1.87-18.77-5.11l.97 2.58a12.24 12.24 0 0 0 11.46 7.93h12.7c5.1 0 9.66-3.16 11.46-7.93l.97-2.58c-5.46 3.24-11.89 5.11-18.77 5.11Z" style="fill:#3e3e47"/><path d="M51.92 57.93s-.08-.1-.12-.14l-1.82-1.74a5.007 5.007 0 0 0-3.46-1.39H25.48c-1.29 0-2.53.5-3.46 1.39l-1.82 1.74c-.05.05-.09.11-.13.16-.37.43-.59.97-.59 1.54v2.85c0 .65.53 1.17 1.17 1.17h30.7c.65 0 1.17-.53 1.17-1.17v-2.9c0-.56-.24-1.07-.6-1.5Z" fill="#585863"/><path d="M19.48 62.33c0 .65.53 1.17 1.17 1.17h30.7c.65 0 1.17-.53 1.17-1.17v-2.85c0-.57-.22-1.11-.59-1.54H20.06c-.37.43-.59.97-.59 1.54v2.85Z" fill="#2b2b32"/></g></symbol>
+    <symbol id="cp-br" viewBox="0 0 72 72"><path d="M52.53 11.56h-4.65a6 6 0 0 0-4.78 2.37 6 6 0 0 0-4.78-2.37h-4.65a6 6 0 0 0-4.78 2.37 6 6 0 0 0-4.78-2.37h-4.65c-3.31 0-6 2.69-6 6v10.35c0 1.43.49 2.83 1.38 3.96l2.61 3.27v17.64l-2.03 1.95a6.1 6.1 0 0 0-.8.94 6.307 6.307 0 0 0-1.16 3.65v2.85c0 2.85 2.32 5.17 5.17 5.17h34.72c2.85 0 5.17-2.32 5.17-5.17v-2.85c0-1.31-.4-2.58-1.16-3.65-.25-.35-.52-.67-.79-.93l-2.04-1.96V35.14l2.6-3.27a6.407 6.407 0 0 0 1.39-3.96V17.56c0-3.31-2.69-6-6-6Z" style="fill:#141417"/><path d="M21.46 27.92h29.07v30.05H21.46z" style="fill:#3e3e47"/><path d="M54.1 57.97c-.09-.12-.18-.24-.29-.34l-3.27-3.14H21.46l-3.27 3.14c-.11.11-.21.22-.29.34-.28.39-.43.86-.43 1.35v2.85c0 .65.53 1.17 1.17 1.17h34.71c.65 0 1.17-.53 1.17-1.17v-2.85c0-.49-.15-.96-.43-1.35Zm-1.57-42.41h-4.65c-1.1 0-2 .9-2 2v3.22h-5.55v-3.22c0-1.1-.9-2-2-2h-4.65c-1.1 0-2 .9-2 2v3.22h-5.55v-3.22c0-1.1-.9-2-2-2h-4.65c-1.1 0-2 .9-2 2v10.35q0 .195.03.39c.04.26.13.51.26.74.06.12.14.23.22.33l3.48 4.36h29.07l3.48-4.36c.33-.42.51-.93.51-1.46V17.56c0-1.1-.9-2-2-2" style="fill:#585863"/><path d="M17.47 62.17c0 .65.53 1.17 1.17 1.17h34.71c.65 0 1.17-.53 1.17-1.17v-2.85c0-.49-.15-.96-.43-1.35H17.9c-.28.39-.43.86-.43 1.35zm37.06-34.25H17.47c0 .53.18 1.05.51 1.46l3.48 4.36h29.07l3.48-4.36c.33-.42.51-.93.51-1.46Z" style="fill:#2b2b32"/></symbol>
+    <symbol id="cp-bb" viewBox="0 0 72 72"><g id="Lichess"><path d="m56.57 54.9-1.91-1.83c-.42-.4-.87-.76-1.35-1.06 1.94-3.16 3.01-6.82 3.01-10.6 0-5.26-3.86-12.87-11.47-22.62a9.873 9.873 0 0 0 1.03-4.39c0-5.45-4.43-9.89-9.88-9.89s-9.89 4.43-9.89 9.89c0 1.54.36 3.04 1.03 4.39-7.61 9.76-11.47 17.36-11.47 22.62 0 3.78 1.07 7.45 3.01 10.6-.48.31-.93.66-1.35 1.07l-1.88 1.81c-.3.28-.57.6-.82.95a6.307 6.307 0 0 0-1.16 3.65v2.85c0 2.85 2.32 5.17 5.17 5.17h34.71c2.85 0 5.17-2.32 5.17-5.17v-2.85c0-1.31-.4-2.57-1.17-3.67-.24-.34-.5-.64-.78-.91Z" style="fill:#141417"/><path d="M39.81 18.87a5.851 5.851 0 0 0 2.07-4.48c0-3.25-2.63-5.89-5.89-5.89s-5.89 2.63-5.89 5.89c0 1.8.81 3.4 2.07 4.48-4.82 5.93-12.51 16.35-12.51 22.53 0 9.01 7.31 16.32 16.32 16.32S52.3 50.41 52.3 41.4c0-6.19-7.69-16.61-12.51-22.53Z" fill="#585863"/><path d="M51.81 38.27C50.34 45.21 43.82 50.44 36 50.44s-14.34-5.23-15.81-12.17c-.33 1.12-.52 2.18-.52 3.13 0 9.01 7.31 16.32 16.32 16.32s16.32-7.31 16.32-16.32c0-.95-.19-2.01-.52-3.13Z" style="fill:#3e3e47"/><path d="M54.1 58.13c-.09-.12-.18-.24-.29-.34l-1.91-1.83a4.686 4.686 0 0 0-3.25-1.31h-25.3c-1.21 0-2.38.47-3.25 1.31l-1.91 1.83c-.11.11-.21.22-.29.34-.28.39-.43.86-.43 1.35v2.85c0 .65.53 1.17 1.17 1.17h34.71c.65 0 1.17-.53 1.17-1.17v-2.85c0-.49-.15-.96-.43-1.35Z" fill="#585863"/><path d="M36 34.94c3.88 0 7.48 1.32 10.49 3.6.9.68 2.11-.34 1.61-1.35-2.97-6.03-7.29-9.83-12.1-9.83s-9.13 3.8-12.1 9.83c-.5 1.01.71 2.03 1.61 1.35 3.01-2.27 6.61-3.6 10.49-3.6M17.47 62.33c0 .65.53 1.17 1.17 1.17h34.71c.65 0 1.17-.53 1.17-1.17v-2.85c0-.49-.15-.96-.43-1.35H17.9c-.28.39-.43.86-.43 1.35z" style="fill:#2b2b32"/></g></symbol>
+    <symbol id="cp-bn" viewBox="0 0 72 72"><g id="Lichess"><path d="m58 54.74-1.55-1.49c5.76-22.22-.61-33.41-7.13-38.91-3.03-2.56-6.88-3.98-11.18-4.15l-2.28-3.2a5.578 5.578 0 0 0-4.53-2.33c-1.57 0-3.07.67-4.12 1.83-2.03 2.24-3.02 5.01-2.9 7.89-3 2.44-3.98 5.63-4.23 6.64l-1.28 4.15c-.14.45-.38.86-.71 1.19l-3.84 3.93c-1.65 1.69-2.43 4-2.14 6.34a7.679 7.679 0 0 0 3.79 5.73l.77.42c1.33.73 2.84 1.12 4.37 1.12.99 0 1.97-.16 2.9-.48-3.36 3.34-4.48 6.98-4.85 9.15l-2.23 2.14c-.16.15-.3.31-.44.48a6.31 6.31 0 0 0-1.51 4.1v2.85c0 2.85 2.32 5.17 5.17 5.17h34.7c2.85 0 5.17-2.32 5.17-5.17v-2.85c0-1.49-.54-2.94-1.51-4.09-.14-.17-.28-.33-.44-.48Z" style="fill:#141417"/><path d="M55.37 57.78c-.05-.05-.08-.11-.13-.16l-3.27-3.14c6.1-21.19 1.05-31.8-5.23-37.09-2.99-2.53-6.87-3.43-10.64-3.18l-3.49-4.9c-.58-.81-1.76-.89-2.43-.14-1.21 1.34-2.58 3.74-1.49 7.13-.4.21-.78.43-1.15.67-2.97 1.93-3.59 5.09-3.59 5.09l-1.32 4.29c-.33 1.06-.9 2.02-1.67 2.81l-3.85 3.93a3.72 3.72 0 0 0 .71 5.77l.78.42c1.56.86 3.46.83 5-.06.81-.55 1.82-.67 2.76-.39 5.27 1.56 9.52-2.67 9.52-2.67-.45 4.76-2.94 6.05-4.83 7.04-8.29 4.32-8.15 11.29-8.15 11.29l-3.27 3.14-.13.16c-.37.43-.59.97-.59 1.54v2.85c0 .65.53 1.17 1.17 1.17h34.7c.65 0 1.17-.53 1.17-1.17v-2.85c0-.57-.22-1.11-.59-1.54Z" style="fill:#585863"/><path d="M33.74 23.98c-.04-.53-.47-.96-1-1-1.04-.09-2.15.29-2.99 1.13s-1.22 1.94-1.13 2.99c.04.53.47.96 1 1 1.04.09 2.15-.29 2.99-1.13s1.22-1.94 1.13-2.99" fill="#2b2b32"/><path d="M37.43 50.81c-4.37 0-8.46-1.11-11.97-3.04-2.63 3.45-2.57 6.72-2.57 6.72h29.07c1.07-3.72 1.79-7.12 2.23-10.21-4.27 4.03-10.2 6.54-16.77 6.54Z" style="fill:#3e3e47"/><path d="M18.9 62.17c0 .65.53 1.17 1.17 1.17h34.71c.65 0 1.17-.53 1.17-1.17v-2.85c0-.57-.22-1.11-.59-1.54H19.49c-.37.43-.59.97-.59 1.54z" fill="#2b2b32"/></g></symbol>
+    <symbol id="cp-bp" viewBox="0 0 72 72"><g id="Lichess"><path d="M54.38 59.17c-.08-.97-.31-1.92-.7-2.82-.19-.43-.38-.81-.61-1.17l-4.83-7.62c.52-.89.81-1.92.81-3.02v-2.05c0-.99-.24-1.92-.66-2.74 1.33-2.21 2.05-4.76 2.05-7.42 0-7.96-6.48-14.44-14.44-14.44s-14.44 6.48-14.44 14.44c0 2.66.72 5.21 2.05 7.42a5.99 5.99 0 0 0-.66 2.74v2.05c0 1.1.3 2.13.82 3.02l-4.83 7.63c-.22.35-.42.73-.6 1.15-.39.9-.63 1.85-.71 2.86-.02.21-.03.42-.03.64v2.49c0 2.85 2.32 5.17 5.17 5.17h26.48c2.85 0 5.17-2.32 5.17-5.17v-2.49c0-.21-.01-.41-.04-.67" style="fill:#141417"/><path d="M50.39 59.48c-.04-.53-.17-1.05-.38-1.54-.09-.21-.19-.42-.32-.61l-9.13-14.42h-9.11l-9.13 14.42c-.12.2-.23.4-.32.61-.21.49-.34 1.01-.38 1.54 0 .12-.03.24-.03.36v2.49c0 .65.53 1.17 1.17 1.17h26.48c.65 0 1.17-.53 1.17-1.17v-2.49c0-.12-.02-.24-.03-.36Z" fill="#585863"/><circle cx="36" cy="32.34" r="10.44" fill="#585863"/><rect width="18.11" height="6.05" x="26.95" y="40.5" rx="2" ry="2" style="fill:#3e3e47"/><path d="M21.58 59.84v2.49c0 .65.53 1.17 1.17 1.17h26.48c.65 0 1.17-.53 1.17-1.17v-2.49c0-.12-.02-.24-.03-.36-.04-.53-.17-1.05-.38-1.54h-28c-.21.49-.34 1.01-.38 1.54 0 .12-.03.24-.03.36" style="fill:#2b2b32"/></g></symbol>
   </defs>
 </svg>`;
 
-/** Inject the sprite once. Idempotent — the leaderboard surface and the panel are separate
- *  documents, and within one document every later call is a no-op. */
+/**
+ * Inject the sprite. Idempotent and CHEAP, so callers may call it freely.
+ *
+ * `pieceSvg` calls this on every build on purpose: a `use` whose symbol is absent renders
+ * NOTHING AT ALL, silently - no error, no console warning, just an empty board. Making the
+ * sprite self-healing removes every ordering question about when this ran relative to the
+ * SDK handshake, and removes the whole class of bug where something cleared the document.
+ */
 export function installPieceSprite() {
   if (document.getElementById(SPRITE_ID)) return;
+  if (!document.body) return;
   const host = document.createElement("div");
   host.innerHTML = SPRITE;
   const svg = host.firstElementChild;
   if (svg) document.body.appendChild(svg);
 }
 
-/** An `<svg>` referencing one piece symbol. Sized by CSS, never by attributes. */
+/** An svg referencing one piece. Sized by CSS, never by attributes. */
 export function pieceSvg(type, color) {
+  installPieceSprite();
   const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
-  svg.setAttribute("viewBox", "0 0 48 48");
+  svg.setAttribute("viewBox", "0 0 72 72");
   svg.setAttribute("class", `pc ${color}`);
   svg.setAttribute("aria-hidden", "true");
   svg.setAttribute("focusable", "false");
   const use = document.createElementNS("http://www.w3.org/2000/svg", "use");
-  use.setAttribute("href", `#cp-${type}`);
+  use.setAttribute("href", `#cp-${color}${type}`);
   svg.appendChild(use);
   return svg;
 }
 
-/** Repoint an existing piece at a different symbol — promotion, without rebuilding the
- *  node the board is animating. */
-export function setPieceType(svg, type) {
+/** Repoint an existing piece - promotion, without rebuilding the node the board is
+ *  animating. Rebuilding would restart the CSS transition and the piece would jump. */
+export function setPieceType(svg, type, color) {
   const use = svg.querySelector("use");
-  if (use) use.setAttribute("href", `#cp-${type}`);
+  if (use) use.setAttribute("href", `#cp-${color}${type}`);
 }
 
-/** Accessible name for a piece, so the board is not a wall of unlabelled graphics. */
+/** Accessible name, so the board is not a wall of unlabelled graphics. */
 export const PIECE_NAME = {
   k: "king",
   q: "queen",

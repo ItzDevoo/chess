@@ -437,21 +437,9 @@ body {
   transition: none;
 }
 /* `-webkit-text-stroke` is gone with the glyphs: it is non-standard, mobile Safari drew
-   it inconsistently, and it was the only thing making white pieces visible. */
-.pc.w,
-.piece.w,
-.glyph.w {
-  --pc-fill: var(--piece-w);
-  --pc-line: #2b2320;
-  --pc-ink: #2b2320;
-}
-.pc.b,
-.piece.b,
-.glyph.b {
-  --pc-fill: var(--piece-b);
-  --pc-line: #e8e4ee;
-  --pc-ink: #e8e4ee;
-}
+   it inconsistently, and it was the only thing making white pieces visible.
+   No colour rules here on purpose — the set ships separate light and dark artwork, so
+   nothing needs to reach inside a <use> shadow tree to recolour it. */
 .piece-captured {
   opacity: 0;
   transition: opacity 0.2s ease;
