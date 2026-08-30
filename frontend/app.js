@@ -8,8 +8,8 @@
 // optimistic moves, animations, captured-piece tallies, replay). The backend
 // is authoritative — it re-validates every move — so nothing here can cheat
 // the game state.
-import { Chess } from "./vendor/chess.js?v=1.0.2";
-import { createBoard } from "./board.js?v=1.0.2";
+import { Chess } from "./vendor/chess.js?v=1.0.3";
+import { createBoard } from "./board.js?v=1.0.3";
 
 const U = window.UncodedPlugin;
 const app = document.getElementById("app");
@@ -150,6 +150,7 @@ const state = {
   chess: null, // mirror of the live server position, UX only
   pending: false, // an optimistic move is awaiting server confirmation
   replayPly: null, // null = live; 0..N = viewing that ply
+  flipped: false, // manual board flip, on top of the automatic seat-based view
   prevPosition: null, // last rendered position map, for move animations
   tSelectedId: null, // tournaments: open detail
   tCreating: false,
@@ -349,7 +350,7 @@ function renderLobby() {
   scroll.innerHTML = "";
   const view = el("div", "view");
 
-  const lobby = state.lobby || { myGames: [], openGames: [], recentGames: [] };
+  const lobby = state.lobby || { myGames: [], openGames: [], liveGames: [], recentGames: [] };
 
   // Your games (resume where you left off).
   view.appendChild(el("div", "section-title", "Your games"));
@@ -373,6 +374,15 @@ function renderLobby() {
     view.appendChild(cards);
   }
 
+  // Live games between other people — spectate. Only rendered when there is
+  // something to watch, so a quiet server does not grow an empty section.
+  if ((lobby.liveGames || []).length > 0) {
+    view.appendChild(el("div", "section-title", "Live now"));
+    const cards = el("div", "cards");
+    lobby.liveGames.forEach((g) => cards.appendChild(lobbyCard(g, "live")));
+    view.appendChild(cards);
+  }
+
   // Recent results — click through to review the game move by move.
   if ((lobby.recentGames || []).length > 0) {
     view.appendChild(el("div", "section-title", "Recent games"));
@@ -389,7 +399,7 @@ function lobbyCard(g, kind) {
 
   const white = g.white || null;
   const black = g.black || null;
-  card.appendChild(avatarEl(kind === "open" ? white || black : opponentOf(g) || white || black));
+  card.appendChild(avatarEl(kind === "open" ? white || black : kind === "live" ? white || black : opponentOf(g) || white || black));
 
   const players = el("div", "players");
   const vs = el("div", "vs");
@@ -415,8 +425,16 @@ function lobbyCard(g, kind) {
       meta.appendChild(el("span", null, "Waiting for an opponent"));
     }
   } else if (g.status === "active") {
-    if (g.myTurn) meta.appendChild(el("span", "badge turn", "YOUR TURN"));
-    else meta.appendChild(el("span", "badge", "THEIR TURN"));
+    if (kind === "live") {
+      // A spectator has no turn of their own, so name whose it is instead of
+      // reporting "their turn", which reads as though the watcher were playing.
+      meta.appendChild(el("span", "badge", "WATCH"));
+      meta.appendChild(el("span", null, (g.turn === "w" ? "White" : "Black") + " to move"));
+    } else if (g.myTurn) {
+      meta.appendChild(el("span", "badge turn", "YOUR TURN"));
+    } else {
+      meta.appendChild(el("span", "badge", "THEIR TURN"));
+    }
     if (g.inCheck) meta.appendChild(el("span", null, "Check!"));
   }
   players.appendChild(meta);
@@ -565,6 +583,7 @@ function openGame(id) {
   state.moves = [];
   state.pending = false;
   state.replayPly = null;
+  state.flipped = false;
   boardApi = null;
   boardUi = null;
   clearSubs();
@@ -707,7 +726,11 @@ function renderBoard() {
 
   const pos = shownPosition();
   const myColor = g.myColor; // 'w' | 'b' | null
-  const viewColor = myColor || "w";
+  // Your seat decides the default view; a spectator gets White's. `flipped` is the
+  // manual override on top of that — applied HERE rather than by poking the board,
+  // because renderBoard re-asserts orientation on every render and would otherwise
+  // undo a flip on the next move.
+  const viewColor = boardViewColor(myColor);
 
   // Update the topbar back button once we know this is a tournament game.
   const backbtn = document.getElementById("backbtn");
@@ -735,6 +758,137 @@ function renderBoard() {
   boardUi.replaySlot.replaceChildren(...(state.moves.length ? [replayBar()] : []));
   boardUi.infoSlot.replaceChildren(...buildInfo(g, myColor, pos));
   boardUi.movesSlot.replaceChildren(...(state.moves.length ? [moveList(state.moves)] : []));
+}
+
+
+// ---------------------------------------------------------------------------
+// Board tools — flip and PGN export
+// ---------------------------------------------------------------------------
+
+/** The colour the board is drawn from: your seat (White for a spectator),
+ *  inverted while the manual flip is on. */
+function boardViewColor(myColor) {
+  const base = myColor || "w";
+  if (!state.flipped) return base;
+  return base === "w" ? "b" : "w";
+}
+
+/** PGN result token. `*` covers in-progress games, which are legal to export —
+ *  that is how you hand a live position to an engine. */
+function pgnResult(g) {
+  if (g.result === "white") return "1-0";
+  if (g.result === "black") return "0-1";
+  if (g.result === "draw") return "1/2-1/2";
+  return "*";
+}
+
+function pgnDate(ms) {
+  const d = new Date(ms || Date.now());
+  const pad = (n) => String(n).padStart(2, "0");
+  // PGN dates are YYYY.MM.DD, not ISO.
+  return `${d.getFullYear()}.${pad(d.getMonth() + 1)}.${pad(d.getDate())}`;
+}
+
+/** Escape a PGN tag value: the spec quotes them, so quotes and backslashes
+ *  inside a display name have to be escaped or the file is malformed. */
+function pgnTag(name, value) {
+  const safe = String(value ?? "?")
+    .replace(/\\/g, "\\\\")
+    .replace(/"/g, '\\"');
+  return `[${name} "${safe}"]`;
+}
+
+/**
+ * Build standard PGN from the move list the client already has.
+ *
+ * Uses the stored SAN per ply, so this is the same notation the server validated —
+ * nothing is re-derived here and there is no second source of truth to drift.
+ */
+function buildPgn(g, moves) {
+  const tags = [
+    pgnTag("Event", g.tournamentId ? "UnCorded tournament" : "UnCorded chess"),
+    pgnTag("Site", "UnCorded"),
+    pgnTag("Date", pgnDate(g.createdAt)),
+    pgnTag("White", g.white?.name || "?"),
+    pgnTag("Black", g.black?.name || "?"),
+    pgnTag("Result", pgnResult(g)),
+  ];
+  if (g.resultReason) tags.push(pgnTag("Termination", g.resultReason));
+
+  const tokens = [];
+  moves.forEach((m, i) => {
+    if (i % 2 === 0) tokens.push(`${String(i / 2 + 1)}.`);
+    tokens.push(m.san);
+  });
+  tokens.push(pgnResult(g));
+
+  // Wrap the movetext at 80 columns, as the PGN export standard asks.
+  const lines = [];
+  let line = "";
+  for (const t of tokens) {
+    if (line.length + t.length + 1 > 80) {
+      lines.push(line);
+      line = "";
+    }
+    line = line.length === 0 ? t : `${line} ${t}`;
+  }
+  if (line.length > 0) lines.push(line);
+
+  return `${tags.join("\n")}\n\n${lines.join("\n")}\n`;
+}
+
+/** Copy text, falling back to a hidden textarea where the async clipboard API is
+ *  unavailable — a plugin runs in a sandboxed iframe and does not always get it. */
+async function copyText(text) {
+  try {
+    if (navigator.clipboard?.writeText) {
+      await navigator.clipboard.writeText(text);
+      return true;
+    }
+  } catch {
+    // Fall through to the legacy path rather than reporting failure early.
+  }
+  try {
+    const ta = document.createElement("textarea");
+    ta.value = text;
+    ta.setAttribute("readonly", "");
+    ta.style.position = "fixed";
+    ta.style.opacity = "0";
+    document.body.appendChild(ta);
+    ta.select();
+    const ok = document.execCommand("copy");
+    document.body.removeChild(ta);
+    return ok;
+  } catch {
+    return false;
+  }
+}
+
+/** Flip + Copy PGN. Available to players and spectators alike, and during
+ *  replay — reviewing someone else's game is exactly when you want both. */
+function boardTools(g) {
+  const tools = el("div", "controls board-tools");
+
+  const flip = el("button", "btn ghost sm", "⇅ Flip board");
+  flip.setAttribute("aria-pressed", state.flipped ? "true" : "false");
+  flip.title = "Show the board from the other side";
+  flip.onclick = () => {
+    state.flipped = !state.flipped;
+    renderBoard();
+  };
+  tools.appendChild(flip);
+
+  if (state.moves.length > 0) {
+    const copy = el("button", "btn ghost sm", "Copy PGN");
+    copy.title = "Copy this game as PGN, to analyse it elsewhere";
+    copy.onclick = async () => {
+      const ok = await copyText(buildPgn(g, state.moves));
+      toast(ok ? "PGN copied" : "Could not copy the PGN");
+    };
+    tools.appendChild(copy);
+  }
+
+  return tools;
 }
 
 // Status line, result/draw banners, and draw/resign controls for the current
@@ -821,6 +975,12 @@ function buildInfo(g, myColor, pos) {
     controls.append(draw, resign);
     out.push(controls);
   }
+
+  // Flip + Copy PGN, last so they sit below the game's own controls. Shown for
+  // players and spectators alike, and during replay: reviewing a game you did not
+  // play is exactly when you want to turn the board round and take the moves away
+  // with you. An open challenge has no position worth either, so skip it there.
+  if (g.status !== "open") out.push(boardTools(g));
 
   return out;
 }

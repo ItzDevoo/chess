@@ -534,6 +534,21 @@ plugin.handle("getLobby", async (_params, user) => {
        LIMIT 100`,
     [user.id, user.id],
   );
+  // Live games between OTHER people — the spectator list.
+  //
+  // Everything needed to watch one already existed: `getGame` is not player-gated,
+  // `withViewer` reports isPlayer:false, every mutating handler refuses a non-player,
+  // and the per-game event topic is not player-scoped so updates arrive live. The only
+  // thing missing was a way to FIND a game you are not in.
+  const live = await plugin.db.query<GameRow>(
+    `SELECT * FROM games
+       WHERE status = 'active'
+         AND COALESCE(white_id, '') <> ?
+         AND COALESCE(black_id, '') <> ?
+       ORDER BY updated_at DESC
+       LIMIT 20`,
+    [user.id, user.id],
+  );
   const recent = await plugin.db.query<GameRow>(
     `SELECT * FROM games
        WHERE (white_id = ? OR black_id = ?)
@@ -544,7 +559,7 @@ plugin.handle("getLobby", async (_params, user) => {
   );
 
   const ids: Array<string | null> = [];
-  for (const g of [...mine, ...open, ...recent]) {
+  for (const g of [...mine, ...open, ...live, ...recent]) {
     ids.push(g.white_id, g.black_id);
   }
   const people = await resolveUsers(ids);
@@ -553,6 +568,7 @@ plugin.handle("getLobby", async (_params, user) => {
     me: { id: user.id, name: user.displayName, avatarUrl: user.avatarUrl },
     myGames: mine.map((g) => withViewer(gameSummary(g, people), user.id)),
     openGames: open.map((g) => withViewer(gameSummary(g, people), user.id)),
+    liveGames: live.map((g) => withViewer(gameSummary(g, people), user.id)),
     recentGames: recent.map((g) => withViewer(gameSummary(g, people), user.id)),
   };
 });

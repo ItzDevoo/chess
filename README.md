@@ -26,6 +26,15 @@ and must not change — it is the plugin's identity everywhere.
 - **Replay & review** — step through any game (including finished ones from
   the lobby's Recent list) with the replay bar, ← / → keys, or by clicking a
   move in the move list.
+- **Spectate** — live games between other players are listed under "Live now"
+  in the lobby; open one to watch it update move by move. Spectators get the
+  board and the move list, never the controls: every mutating handler refuses
+  a non-player, so watching cannot touch the game.
+- **Flip the board** — the board defaults to your own seat (White for a
+  spectator); "Flip board" turns it round, which is what you want when
+  reviewing someone else's game from the other side.
+- **Copy PGN** — export any game, finished or in progress, as standard PGN
+  with full tag pairs, to analyse it in an engine or paste it elsewhere.
 - **Tournaments** — player-created 4/8/16 brackets, ELO or random seeding,
   untimed games, draw → replay with swapped colors, byes propagate, and the
   organizer can award a forfeit so an absent player can't stall a bracket.
