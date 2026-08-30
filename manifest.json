@@ -1,6 +1,6 @@
 {
   "name": "chess",
-  "version": "1.0.4",
+  "version": "1.0.5",
   "api_version": "^1.0",
   "author": "ItzDevoo.Dev",
   "description": "Live chess for your server: play 2-player games that survive restarts, review finished games move by move, climb the shared ELO leaderboard, and compete in player-created tournaments.",
