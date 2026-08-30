@@ -417,14 +417,10 @@ body {
   place-items: center;
   transition: transform 0.18s cubic-bezier(0.22, 0.7, 0.25, 1);
   will-change: transform;
-  /* Pieces are SVG, so the box no longer sizes by font. The inset keeps a little air
-     between the artwork and the square edge at every board size. */
-  padding: 6%;
   box-sizing: border-box;
 }
-/* Colour must travel as INHERITED custom properties: <use> clones each symbol into a
-   shadow tree, and a descendant selector like `.piece.w path` cannot reach inside it —
-   it silently does nothing and every piece falls back to solid black. */
+/* Sizing lives here rather than on the svg's own attributes so one rule covers the board,
+   the promotion picker and the captured tally. */
 .piece svg,
 .glyph svg,
 .captured svg {
@@ -432,6 +428,18 @@ body {
   height: 100%;
   display: block;
   overflow: visible;
+}
+/* The air between artwork and square edge is taken HERE, on the svg, and never with
+   percentage padding on `.piece`.
+   `.piece` is position:absolute inside `.board-pieces`, so a percentage padding resolves
+   against the CONTAINING BLOCK's width -- the whole board -- not against the 12.5% square.
+   `padding: 6%` therefore computed to 26.4px per side on a 55px square and, with
+   box-sizing:border-box, crushed the content box to 2.2px: the pieces rendered, at two
+   pixels. The svg's own percentage is safe because a grid item resolves percentages
+   against its grid area, which IS the square. */
+.piece svg {
+  width: 88%;
+  height: 88%;
 }
 .board-pieces.no-anim .piece {
   transition: none;

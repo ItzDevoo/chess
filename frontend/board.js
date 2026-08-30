@@ -8,8 +8,8 @@
 // The vendored chess.js is used here for UX only (legal-move dots, promotion
 // detection); the backend re-validates every move.
 
-import { Chess } from "./vendor/chess.js?v=1.0.5";
-import { PIECE_NAME, pieceSvg, setPieceType } from "./pieces.js?v=1.0.5";
+import { Chess } from "./vendor/chess.js?v=1.0.6";
+import { PIECE_NAME, pieceSvg, setPieceType } from "./pieces.js?v=1.0.6";
 
 const FILES = "abcdefgh";
 const START_FEN = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";

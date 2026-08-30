@@ -73,6 +73,12 @@ export function pieceSvg(type, color) {
   installPieceSprite();
   const svg = document.createElementNS("http://www.w3.org/2000/svg", "svg");
   svg.setAttribute("viewBox", "0 0 72 72");
+  // Presentation attributes, not styling: CSS overrides both (`.piece svg` insets the
+  // artwork to 88%). They exist so a piece still has a real box if the stylesheet rule
+  // never matches it. Sizing an svg ONLY from a descendant CSS rule is how this set
+  // shipped twice at 2x2 pixels - present, correct, and invisible.
+  svg.setAttribute("width", "100%");
+  svg.setAttribute("height", "100%");
   svg.setAttribute("class", `pc ${color}`);
   svg.setAttribute("aria-hidden", "true");
   svg.setAttribute("focusable", "false");

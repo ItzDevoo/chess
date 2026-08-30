@@ -8,9 +8,9 @@
 // optimistic moves, animations, captured-piece tallies, replay). The backend
 // is authoritative — it re-validates every move — so nothing here can cheat
 // the game state.
-import { Chess } from "./vendor/chess.js?v=1.0.5";
-import { createBoard } from "./board.js?v=1.0.5";
-import { PIECE_NAME, installPieceSprite, pieceSvg } from "./pieces.js?v=1.0.5";
+import { Chess } from "./vendor/chess.js?v=1.0.6";
+import { createBoard } from "./board.js?v=1.0.6";
+import { PIECE_NAME, installPieceSprite, pieceSvg } from "./pieces.js?v=1.0.6";
 
 const U = window.UncodedPlugin;
 const app = document.getElementById("app");
