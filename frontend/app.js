@@ -8,13 +8,13 @@
 // optimistic moves, animations, captured-piece tallies, replay). The backend
 // is authoritative — it re-validates every move — so nothing here can cheat
 // the game state.
-import { Chess } from "./vendor/chess.js?v=1.0.3";
-import { createBoard } from "./board.js?v=1.0.3";
+import { Chess } from "./vendor/chess.js?v=1.0.4";
+import { createBoard } from "./board.js?v=1.0.4";
+import { PIECE_NAME, installPieceSprite, pieceSvg } from "./pieces.js?v=1.0.4";
 
 const U = window.UncodedPlugin;
 const app = document.getElementById("app");
 
-const GLYPH = { k: "♚", q: "♛", r: "♜", b: "♝", n: "♞", p: "♟" };
 const START_COUNT = { p: 8, n: 2, b: 2, r: 2, q: 1 };
 const START_FEN = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
 
@@ -182,6 +182,9 @@ function clearSubs() {
 boot();
 
 async function boot() {
+  // Before anything renders: both surfaces (panel and leaderboard rail) draw pieces, and
+  // a <use> whose symbol is not in the document renders nothing at all.
+  installPieceSprite();
   try {
     sdk = await U.createPluginFrontend();
   } catch (e) {
@@ -633,11 +636,13 @@ function capturedTally(chess) {
     }
   }
   // Naive missing-piece diff; a promotion shows as a phantom captured pawn.
+  // Returns TYPES rather than a glyph string: the tally renders the same SVG set as
+  // the board, so the two can never drift into different artwork.
   const missing = (color) => {
-    let out = "";
+    const out = [];
     for (const t of ["q", "r", "b", "n", "p"]) {
       const gone = (START_COUNT[t] || 0) - (cur[color][t] || 0);
-      for (let i = 0; i < gone; i++) out += GLYPH[t];
+      for (let i = 0; i < gone; i++) out.push(t);
     }
     return out;
   };
@@ -1040,7 +1045,12 @@ function playerStrip(g, color, tally, live) {
   const box = el("div");
   box.style.flex = "1";
   box.appendChild(name);
-  const captured = el("div", "captured", color === "w" ? tally.byWhite : tally.byBlack);
+  // Captured pieces are the OPPONENT's colour — they are the pieces this player took.
+  const takenTypes = color === "w" ? tally.byWhite : tally.byBlack;
+  const takenColor = color === "w" ? "b" : "w";
+  const captured = el("div", "captured");
+  for (const t of takenTypes) captured.appendChild(pieceSvg(t, takenColor));
+  captured.setAttribute("aria-label", takenTypes.length === 0 ? "no pieces captured" : `${String(takenTypes.length)} pieces captured`);
   box.appendChild(captured);
   strip.appendChild(box);
   return strip;
@@ -1193,8 +1203,10 @@ function pickPromotion(color, cb) {
   const row = el("div", "promo");
   ["q", "r", "b", "n"].forEach((t) => {
     const c = el("div", "choice");
-    const gl = el("span", "glyph " + color, GLYPH[t]);
+    const gl = el("span", "glyph " + color);
     gl.classList.add("piece", color);
+    gl.appendChild(pieceSvg(t, color));
+    gl.setAttribute("aria-label", PIECE_NAME[t]);
     c.appendChild(gl);
     c.onclick = () => finish(t);
     row.appendChild(c);

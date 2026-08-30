@@ -8,10 +8,10 @@
 // The vendored chess.js is used here for UX only (legal-move dots, promotion
 // detection); the backend re-validates every move.
 
-import { Chess } from "./vendor/chess.js?v=1.0.3";
+import { Chess } from "./vendor/chess.js?v=1.0.4";
+import { PIECE_NAME, pieceSvg, setPieceType } from "./pieces.js?v=1.0.4";
 
 const FILES = "abcdefgh";
-const GLYPH = { k: "♚", q: "♛", r: "♜", b: "♝", n: "♞", p: "♟" };
 const START_FEN = "rnbqkbnr/pppppppp/8/8/8/8/PPPPPPPP/RNBQKBNR w KQkq - 0 1";
 
 function squareName(file, rank) {
@@ -101,9 +101,14 @@ export function createBoard(root, opts) {
   }
 
   function makePieceEl(color, type) {
+    // The SPAN stays the positioned/animated element — the board moves it with a CSS
+    // transform — and the SVG rides inside it. Swapping the artwork must not disturb
+    // whatever transform is mid-flight.
     const node = document.createElement("span");
     node.className = `piece ${color}`;
-    node.textContent = GLYPH[type];
+    node.setAttribute("role", "img");
+    node.setAttribute("aria-label", `${color === "w" ? "white" : "black"} ${PIECE_NAME[type]}`);
+    node.appendChild(pieceSvg(type, color));
     return node;
   }
 
@@ -161,8 +166,11 @@ export function createBoard(root, opts) {
       stale.splice(idx, 1);
       next.delete(toSq);
       if (p.type !== want.type) {
-        // Promotion: swap the glyph mid-slide.
-        p.el.textContent = GLYPH[want.type];
+        // Promotion: repoint the <use> mid-slide. Rebuilding the node would restart the
+        // transition and the piece would jump.
+        const svg = p.el.querySelector("svg");
+        if (svg) setPieceType(svg, want.type);
+        p.el.setAttribute("aria-label", `${p.color === "w" ? "white" : "black"} ${PIECE_NAME[want.type]}`);
         p.type = want.type;
       }
       pieces.set(toSq, p);
